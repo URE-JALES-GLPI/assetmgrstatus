@@ -744,9 +744,6 @@ if ($can_admin_entity) {
                 <i class="ti ti-lock"></i> Em transferência — aguardando retorno do técnico
             </div>
             <?php endif; ?>
-            <div class="am-card-checkbox" onclick="event.stopPropagation()">
-                <input type="checkbox" class="am-bulk-checkbox" value="<?= (int)$asset['id'] ?>" data-itemtype="<?= htmlspecialchars($asset['itemtype']) ?>" data-name="<?= htmlspecialchars($asset['name']) ?>" data-otherserial="<?= htmlspecialchars($asset['otherserial'] ?? '') ?>" data-serial="<?= htmlspecialchars($asset['serial'] ?? '') ?>" onchange="amUpdateBulkBar()" <?= $is_transferred ? 'disabled title="Em transferência — não pode ser selecionado"' : '' ?>>
-            </div>
             <?php if ($alert60):
                 $days = $asset['days_since_maintenance'];
                 $msg60 = $days === null
@@ -800,6 +797,9 @@ if ($can_admin_entity) {
                 <div class="am-asset-type-icon"><i class="ti <?= $asset['asset_icon'] ?>"></i></div>
                 <span class="am-asset-type-label"><?= htmlspecialchars($asset['asset_type_label']) ?></span>
                 <span class="am-badge <?= $badge_class ?>"><?= htmlspecialchars($status_label) ?></span>
+                <div class="am-card-checkbox" onclick="event.stopPropagation()">
+                    <input type="checkbox" class="am-bulk-checkbox" value="<?= (int)$asset['id'] ?>" data-itemtype="<?= htmlspecialchars($asset['itemtype']) ?>" data-name="<?= htmlspecialchars($asset['name']) ?>" data-otherserial="<?= htmlspecialchars($asset['otherserial'] ?? '') ?>" data-serial="<?= htmlspecialchars($asset['serial'] ?? '') ?>" onchange="amUpdateBulkBar()" <?= $is_transferred ? 'disabled title="Em transferência — não pode ser selecionado"' : '' ?>>
+                </div>
             </div>
             <div class="am-asset-card-body">
                 <h4 class="am-asset-name"><?= htmlspecialchars($asset['name']) ?></h4>
