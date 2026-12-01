@@ -452,7 +452,7 @@ namespace Test {
     $ok($fails(fn () => M::decide($m['id'], true)) !== '' && $gm($u['uuid'])['state'] === 'pending', 'sem permissão não aprova transferência');
     \Session::$rights = true;
     $ok($m['person'] === 'MARIA DA SILVA' && !str_contains(json_encode($DB->t), '52998224725') && M::document($m, true) === 'CPF 529.982.247-25' && M::document($m) === 'CPF 529.***.***-**', 'documento guardado cifrado e mostrado com máscara');
-    $ok(!preg_match('~529.|52998224725~', (string) json_encode($pushed)) && M::document([]) === '', 'documento não volta para o Google');
+    $ok(!preg_match('~529[.]|52998224725~', (string) json_encode($pushed)) && M::document([]) === '', 'documento não volta para o Google');
     $rg = M::cleanDocument('RG', '24.678.131-2');
     $ok($rg === '246781312' && M::formatDocument('RG', $rg) === '24.678.131-2' && M::cleanDocument('RG', '24.678.131-4') === '' && M::cleanDocument('RG', '111111111') === '' && M::cleanDocument('CPF', '11111111111') === '', 'RG e CPF conferidos pelo dígito');
     $ok(M::cleanName("josé d'ávila-souza") === "JOSÉ D'ÁVILA-SOUZA" && M::cleanName('Ana B') === '' && M::cleanName('Ana <b>') === '', 'nome completo conferido');
@@ -669,17 +669,22 @@ namespace Test {
     $open = false;
     R::sync(true);
 
-    // Inventário do mês e painel
-    $ck = static fn (int $ent, array $ids, ?string $month = null): array => ['uuid' => bin2hex(random_bytes(16)), 'entity' => $ent, 'month' => $month ?? date('Y-m'), 'ids' => $ids, 'by' => 'Ana', 'via' => 'URE', 'user' => 7, 'version' => 'v7'];
+    // O que a URE faz pela escola, e o painel
     $DB->insert(R::ADMINS, ['users_id' => 7, 'login' => 'leo', 'name' => '', 'salt' => 'x', 'hash' => 'x', 'version' => 'v7']);
-    $ok(C::ingest(['user' => null] + $ck(1, [17])) === 0 && C::ingest(['version' => 'velha'] + $ck(1, [17])) === 0 && C::ingest(['user' => 8] + $ck(1, [17])) === 0, 'confirmação de escola ou acesso vencido não entra');
-    $box['checks'] = [$ck(1, [17, 21, 999, 'x', []])];
+    foreach ([['user' => 7, 'version' => 'velha'], ['user' => 8, 'version' => 'v7'], ['user' => '7', 'version' => 'v7']] as $bad) {
+        $u = $mv(1, [16], 'tech', $bad);
+        M::ingest($u);
+        $ok($gm($u['uuid'])['state'] === 'invalid', 'transferência com acesso da URE vencido não entra');
+        $ok(!I::ingest($bad + ['uuid' => bin2hex(random_bytes(16)), 'entity' => 1, 'by' => 'Leo', 'via' => 'URE', 'items' => [['id' => 16, 'number' => 77]]]) && I::number($TYPE, 16) === 0, 'identificação com acesso da URE vencido não entra');
+    }
+    $box['checks'] = [['uuid' => str_repeat('c', 32), 'ids' => [17]]];
     R::sync();
-    $ok(isset(C::rows(date('Y-m'))[$TYPE . '#17']) && count(C::rows(date('Y-m'))) === 1 && array_column($pushed[1]['machines'], 'checked', 'id')[17] === true && $pushed[1]['month'] === date('Y-m'), 'confirmação guardada só para máquina da escola');
     $box['checks'] = [];
-    $ok(C::ingest($ck(1, [17])) === 0 && C::ingest($ck(1, [16], '2020-01')) === 0 && C::ingest($ck(0, [16])) === 0 && C::ingest(['ids' => 'x', 'month' => []]) === 0, 'confirmação repetida, de mês velho ou malformada não entra');
-    $sum = C::summary(R::machines([]), date('Y-m'))[1];
-    $ok($sum['checked'] === 1 && count($sum['missing']) === $sum['expected'] - 1 && !in_array(12, array_column($sum['missing'], 'id'), true), 'resumo por escola deixa de fora o que está travado');
+    $ok(!isset($pushed[1]['month']) && !isset($pushed[1]['machines'][0]['checked']), 'inventário do mês não existe mais e a fila antiga não atrapalha');
+    $u = $mv(1, [16], 'tech', ['user' => 7, 'version' => 'v7', 'by' => 'Leo', 'via' => 'URE']);
+    M::ingest($u);
+    $ok($gm($u['uuid'])['state'] === 'applied' && end($DB->t[$HIST])['users_id'] === 7, 'transferência feita pela URE vale no nome da pessoa');
+    M::undo($gm($u['uuid'])['id']);
     $u = $mv(1, [16], 'tech');
     M::ingest($u);
     $DB->update(M::MOVES, ['date_request' => date('Y-m-d H:i:s', time() - 40 * 86400)], ['uuid' => $u['uuid']]);
@@ -690,13 +695,13 @@ namespace Test {
     $was = $state(17);
     $mi = $mk(1, 17, 'Não localizado', ['problems' => [], 'reason' => '', 'user' => 7, 'version' => 'velha']);
     R::ingest($mi);
-    $ok($get($mi['uuid'])['state'] === 'invalid' && $state(17) === $was, 'não achei com acesso vencido não aplica');
+    $ok($get($mi['uuid'])['state'] === 'invalid' && $state(17) === $was, 'mudança com acesso da URE vencido não aplica');
     $mi = $mk(1, 17, 'Não localizado', ['problems' => [], 'reason' => '', 'user' => 7, 'version' => 'v7']);
     R::ingest($mi);
-    $ok($get($mi['uuid'])['state'] === 'applied' && $get($mi['uuid'])['users_id'] === 7 && $state(17) === 30 && end($DB->t[$HIST])['users_id'] === 7, 'não achei aplica no nome da URE');
+    $ok($get($mi['uuid'])['state'] === 'applied' && $get($mi['uuid'])['users_id'] === 7 && $state(17) === 30 && end($DB->t[$HIST])['users_id'] === 7, 'mudança aplica no nome da URE');
     R::undo($get($mi['uuid'])['id']);
     R::sync(true);
-    $ok($adminData['stats']['away'] === $away && array_column($adminData['stats']['schools'], 'checked', 'name')['EE Um'] === 1 && array_sum(array_column($adminData['stats']['problems'], 'count')) > 0, 'painel da URE recebe os números');
+    $ok($adminData['stats']['away'] === $away && array_column($adminData['stats']['schools'], 'total', 'name')['EE Um'] > 0 && array_sum(array_column($adminData['stats']['problems'], 'count')) > 0, 'painel da URE recebe os números');
     R::removeAdmin(7);
     R::sync(true);
     $ok($adminData['stats'] === null, 'sem acesso da URE nada do painel vai para o Google');

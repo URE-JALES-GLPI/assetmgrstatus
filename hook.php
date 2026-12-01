@@ -360,16 +360,6 @@ function plugin_assetmgrstatus_schema(): bool
             UNIQUE KEY `uuid` (`uuid`),
             KEY `state` (`state`),
             KEY `entities_id` (`entities_id`)";
-    $remote['checks'] = "
-            `month`         CHAR(7)      NOT NULL DEFAULT '',
-            `entities_id`   INT {$sign}  NOT NULL DEFAULT '0',
-            `itemtype`      VARCHAR(100) NOT NULL DEFAULT '',
-            `items_id`      INT {$sign}  NOT NULL DEFAULT '0',
-            `requester`     VARCHAR(255) NOT NULL DEFAULT '',
-            `date_creation` TIMESTAMP NULL DEFAULT NULL,
-            PRIMARY KEY (`id`),
-            UNIQUE KEY `month_item` (`month`, `itemtype`, `items_id`),
-            KEY `entities_id` (`entities_id`)";
     $remote['idents'] = "
             `itemtype`    VARCHAR(100) NOT NULL DEFAULT '',
             `items_id`    INT {$sign}  NOT NULL DEFAULT '0',

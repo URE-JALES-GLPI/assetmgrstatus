@@ -157,6 +157,9 @@ class RemoteIdent
         $school   = RemoteStatus::names('glpi_entities')[$entityId] ?? ('entidade ' . $entityId);
         $items    = array_slice((array) ($batch['items'] ?? []), 0, 50);
         $error    = !is_array($login) || (int) $login['is_active'] !== 1 ? 'o login desta escola está desativado' : ($items === [] ? 'nenhuma máquina' : '');
+        if (isset($batch['user']) && !RemoteStatus::validAdmin($batch)) {
+            $error = 'o acesso da URE não vale mais';
+        }
         $changes  = [];
         foreach ($error === '' ? $items : [] as $item) {
             $id      = is_array($item) ? (int) ($item['id'] ?? 0) : 0;

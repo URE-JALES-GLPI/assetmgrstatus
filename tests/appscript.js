@@ -233,36 +233,36 @@ c = login('27066', 'senha-da-dois');
 glpi('push', { entity: { id: 2, active: false } });
 ok(raw({ action: 'list', token: c.token }).expired && !login('27066', 'senha-da-dois').ok, 'desativar a escola derruba e impede entrar');
 ok(Object.values(files).find(f => f.n === 'escola_2.json').c === 'null', 'desativar apaga os dados da escola no Drive');
-glpi('push', { entity: school(1, '27054', 'senha-final-um', { version: 'v10', month: '2026-12', month_name: 'dezembro de 2026', machines: [
-  { id: 1, name: 'A', type: 'Desktop', status: 'Disponível', base: 'x', locked: false, checked: false },
-  { id: 2, name: 'B', type: 'Desktop', status: 'Inservível', base: 'y', locked: false, checked: false },
-  { id: 3, name: 'C', type: 'Desktop', status: 'Em manutenção', base: 'z', locked: true, move: 'tech', checked: false }] }) });
+glpi('push', { entity: school(1, '27054', 'senha-final-um', { version: 'v10', machines: [
+  { id: 1, name: 'A', type: 'Desktop', status: 'Disponível', base: 'x', locked: false },
+  { id: 2, name: 'B', type: 'Desktop', status: 'Inservível', base: 'y', locked: false },
+  { id: 3, name: 'C', type: 'Desktop', status: 'Em manutenção', base: 'z', locked: true, move: 'tech' }] }) });
 c = login('27054', 'senha-final-um');
-ok(c.month === undefined && c.machines[0].checked === undefined && /só a URE/.test(change(c.token, [{ id: 2, base: 'y', uuid: uuid() }], 'Disponível', []).problems[0].error), 'Inservível não muda pela página');
+ok(/só a URE/.test(change(c.token, [{ id: 2, base: 'y', uuid: uuid() }], 'Disponível', []).problems[0].error), 'Inservível não muda pela página');
 ok(/só a URE/.test(JSON.stringify(tr(c.token, [{ id: 2, base: 'y' }], 'tech'))), 'Inservível não transfere pela página');
-ok(raw({ action: 'check', token: c.token, uuid: uuid(), month: '2026-12', ids: [1] }).ok === false, 'escola não confirma inventário');
 glpi('push_admin', { data: { admins: [adm(7, 'leo', 'senha-da-ure-7')], requests: [], stats: { month: 'dezembro', schools: [{ id: 1, name: 'EE 1' }], away: [], late: 30, problems: [] } } });
 now += 16 * 60000;
-const iv = al('leo', 'senha-da-ure-7'); c = login('27054', 'senha-final-um');
+let iv = al('leo', 'senha-da-ure-7'); c = login('27054', 'senha-final-um');
 ok(iv.stats.late === 30 && c.stats === undefined, 'painel só para a URE');
-const cu = uuid(), inv = (action, extra = {}, token = iv.token) => raw({ action, token, entity: 1, ...extra });
-const chk = (ids, u2 = uuid(), month = '2026-12') => inv('admin_check', { uuid: u2, month, ids });
-ok(inv('admin_inventory', {}, c.token).expired && inv('admin_check', { uuid: uuid(), month: '2026-12', ids: [1] }, c.token).expired && inv('admin_missing', {}, c.token).expired, 'sessão de escola não alcança o inventário');
-ok(!inv('admin_inventory', { entity: 2 }).ok && !inv('admin_inventory', { entity: 'x' }).ok && !inv('admin_inventory', { entity: null }).ok, 'só escola do painel');
-ok(inv('admin_inventory').machines.length === 3 && inv('admin_inventory').month === '2026-12', 'URE vê as máquinas da escola');
-ok(!chk([1], uuid(), '2026-11').ok && !chk([]).ok && !chk('x').ok && !chk([1], 'x').ok, 'confirmação malformada ou de outro mês barrada');
-const k1 = chk([1, 1, 3, 21], cu);
-ok(k1.ok && k1.machines.find(m => m.id === 1).checked && !k1.machines.find(m => m.id === 3).checked, 'confirmação aparece na hora, só do que está na escola');
-chk([1], cu); chk([1]);
-let cks = glpi('pull', { settings }).checks;
-ok(cks.length === 1 && cks[0].ids.join() === '1' && cks[0].entity === 1 && cks[0].user === 7 && cks[0].version === 'a1', 'confirmação vai para o GLPI uma vez, com quem fez');
-glpi('ack', { uuids: [cu] });
-ok(glpi('pull', { settings }).checks.length === 0, 'confirmação recebida sai da fila');
+const vis = (action, extra = {}, token = iv.token) => raw({ action, token, entity: 1, ...extra });
+ok(vis('admin_open', {}, c.token).expired && ['change', 'ident', 'transfer'].every(a => vis(a, {}, c.token).expired), 'sessão de escola não abre escola escolhida');
+ok(['list', 'change', 'ident'].every(a => raw({ action: a, token: iv.token, status: 'Disponível', uuid: uuid(), items: [{ id: 1 }] }).expired) && !vis('password', { password: 'nova-senha-9' }).ok, 'URE não vira escola nem troca a senha dela');
+ok([2, 'x', null, {}, '1e9'].every(e => !vis('admin_open', { entity: e }).ok && !vis('change', { entity: e, status: 'Disponível', items: [{ id: 1, base: 'x', uuid: uuid() }] }).ok), 'só escola do painel');
+iv = al('leo', 'senha-da-ure-7');
+const op = vis('admin_open');
+ok(op.ok && op.school === c.school && op.machines.length === 3 && op.statuses.length > 0 && !op.google && !/hash|salt/.test(JSON.stringify(op)), 'URE vê a mesma tela da escola');
 glpi('pull', { settings: { ...settings, statuses: ['Disponível', 'Danificado', 'Não localizado'] } });
-ok(!inv('admin_missing', { item: { id: 2, base: 'y', uuid: uuid() } }).ok && !inv('admin_missing', { item: { id: 1, base: 'velho', uuid: uuid() } }).ok && !inv('admin_missing').ok, 'não achei: Inservível, lista velha ou vazio barrados');
-const ms = inv('admin_missing', { item: { id: 1, base: 'x', uuid: uuid() } });
-const mc = glpi('pull', { settings }).changes.filter(x => x.user);
-ok(ms.ok && ms.busy.join() === '1' && mc.length === 1 && mc[0].status === 'Não localizado' && mc[0].user === 7 && mc[0].via === 'URE', 'não achei vira Não localizado no nome da URE');
+ok(/Inservível/.test(vis('change', { status: 'Disponível', items: [{ id: 2, base: 'y', uuid: uuid() }] }).problems[0].error), 'Inservível continua travado na visão da escola');
+const uc = vis('change', { status: 'Não localizado', items: [{ id: 1, base: 'x', uuid: uuid() }] });
+const ui = vis('ident', { uuid: uuid(), items: [{ id: 2, number: '9' }] });
+ok(uc.done === 1 && ui.ok && ui.machines.find(m => m.id === 2).ident === 9, 'URE muda status e identifica');
+let up = glpi('pull', { settings });
+const stamped = x => x.user === 7 && x.version === 'a1' && x.via === 'URE' && x.entity === 1;
+ok(up.changes.filter(stamped).length === 1 && up.idents.filter(stamped).length === 1, 'vai para o GLPI no nome da URE');
+glpi('ack', { uuids: up.changes.concat(up.idents).map(x => x.uuid) });
+ok(vis('transfer', { uuid: uuid(), kind: 'ure', person: 'Maria Silva', doc_type: 'CPF', doc: '52998224725', items: [{ id: 1, base: 'x' }] }).done === 1 && glpi('pull', { settings }).moves.filter(stamped).length === 1, 'URE transfere pela escola');
+glpi('push', { entity: { id: 1, active: false } });
+ok(!vis('admin_open').ok && !vis('admin_open').expired && raw({ action: 'admin_list', token: iv.token }).ok, 'escola desativada não abre e não derruba a URE');
 
 const id = Object.keys(files).find(k => files[k].n === 'saida.json'), old = ctx.DriveApp.getFileById;
 ctx.DriveApp.getFileById = k => { if (k === id) throw new Error('Drive fora'); return old(k); };

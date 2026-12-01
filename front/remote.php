@@ -17,7 +17,7 @@ if (!RemoteStatus::canManage()) {
 global $CFG_GLPI, $DB;
 
 $base  = $CFG_GLPI['root_doc'] . '/plugins/assetmgrstatus/front/remote.php';
-$tabs  = ['requests' => ['Pedidos', 'ti-inbox'], 'check' => ['Inventário do mês', 'ti-checklist'], 'logins' => ['Logins', 'ti-key'], 'config' => ['Configuração', 'ti-settings'], 'log' => ['Log', 'ti-list-details']];
+$tabs  = ['requests' => ['Pedidos', 'ti-inbox'], 'logins' => ['Logins', 'ti-key'], 'config' => ['Configuração', 'ti-settings'], 'log' => ['Log', 'ti-list-details']];
 $tab   = isset($tabs[$_GET['tab'] ?? '']) ? $_GET['tab'] : 'requests';
 $h     = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 $date  = static fn ($value): string => $value ? date('d/m/Y H:i', strtotime((string) $value)) : '—';
@@ -344,38 +344,6 @@ $form     = static function (string $action, string $class = '', string $extra =
         </table></div>
         <?php endif; ?>
     </div>
-
-<?php elseif ($tab === 'check'):
-    $month  = RemoteCheck::validMonth($_GET['month'] ?? null) ? $_GET['month'] : RemoteCheck::month();
-    $sum    = RemoteCheck::summary(RemoteStatus::machines([]), $month);
-    $expect = array_sum(array_column($sum, 'expected'));
-    $check  = array_sum(array_column($sum, 'checked'));
-    $open   = (int) ($_GET['school'] ?? -1);
-    ?>
-    <div class="amr-box">
-        <form method="get" action="<?= $h($base) ?>" class="amr-bar" style="margin:0 0 12px"><input type="hidden" name="tab" value="check">
-            <select class="form-select" style="max-width:240px" name="month" aria-label="Mês" onchange="this.form.submit()">
-                <?php for ($i = 0; $i < 12; $i++): $opt = date('Y-m', strtotime("first day of -$i month")); ?><option value="<?= $opt ?>" <?= $opt === $month ? 'selected' : '' ?>><?= $h(RemoteCheck::monthName($opt)) ?></option><?php endfor; ?>
-            </select>
-            <b><?= $check ?> de <?= $expect ?> confirmadas (<?= $expect ? floor($check * 100 / $expect) : 0 ?>%)</b></form>
-        <p class="amr-muted">A confirmação é feita na página, em <b>Sou da URE</b> &gt; Inventário do mês. Máquina na URE, na assistência ou não localizada não entra na conta. Nos meses anteriores, a comparação é com as máquinas de hoje.</p>
-        <div class="amr-scroll"><table>
-            <tr><th>Escola</th><th>Confirmadas</th><th style="width:40%">Andamento</th><th></th></tr>
-            <?php foreach ($sum as $entity => $s): $pct = $s['expected'] ? (int) floor($s['checked'] * 100 / $s['expected']) : 0; ?>
-            <tr><td><?= $h($s['name']) ?></td><td><?= $s['checked'] ?> de <?= $s['expected'] ?></td>
-                <td><div style="background:rgba(128,140,155,.2);border-radius:99px;height:10px;margin-top:6px"><div style="width:<?= $pct ?>%;height:10px;border-radius:99px;background:<?= $pct >= 100 ? '#2e7d32' : '#0079bf' ?>"></div></div><small><?= $pct ?>%</small></td>
-                <td><?php if ($s['missing'] !== []): ?><a href="<?= $h($base) ?>?tab=check&month=<?= $month ?>&school=<?= (int) $entity ?>#escola">Ver as <?= count($s['missing']) ?> que faltam</a><?php endif; ?></td></tr>
-            <?php endforeach; ?>
-        </table></div>
-    </div>
-    <?php if (isset($sum[$open])): ?>
-    <div class="amr-box" id="escola">
-        <h3>Não confirmadas: <?= $h($sum[$open]['name']) ?></h3>
-        <div class="amr-scroll"><table><tr><th>Identif.</th><th>Máquina</th><th>Nº de série</th><th>Status</th></tr>
-            <?php foreach ($sum[$open]['missing'] as $m): ?><tr><td><?= $h(\GlpiPlugin\Assetmgrstatus\RemoteIdent::format((int) $m['ident']) ?: '—') ?></td><td><?= $h($m['name']) ?><br><small><?= $h($m['type'] . ' · ' . $m['maker']) ?></small></td><td><?= $h($m['serial']) ?></td><td><?= $h($m['status']) ?></td></tr><?php endforeach; ?>
-        </table></div>
-    </div>
-    <?php endif; ?>
 
 <?php elseif ($tab === 'logins'): ?>
     <?php if ($passwords !== []): ?>

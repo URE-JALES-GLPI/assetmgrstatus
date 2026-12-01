@@ -849,7 +849,7 @@ class RemoteStatus extends CommonGLPI
             $problem = ['invalid', 'Já existe um pedido aguardando para esta máquina.'];
         }
         if ($reason === '') {
-            $reason = $back ? 'Voltou da assistência técnica.' : ($userId > 0 ? 'Inventário do mês, feito pela URE.' : 'Status informado pela escola.');
+            $reason = $back ? 'Voltou da assistência técnica.' : ($userId > 0 ? 'Status informado pela URE.' : 'Status informado pela escola.');
         }
         // Máquina de outra escola: não guarda nome nem status, que voltariam para quem pediu.
         $own = $machine !== null && $machine['entities_id'] === $entityId ? $machine : null;
@@ -979,7 +979,7 @@ class RemoteStatus extends CommonGLPI
         if ($problems !== null && $sheet !== 'Não localizado' && ($problems !== [] || $sheet === 'Disponível')) {
             $components = self::components($problems, (string) $machine['type']);
         }
-        $reason = $request['reason'] . "\n\nPedido da escola #" . $request['id'] . ' (' . $sheet . '), por ' . $request['requester']
+        $reason = $request['reason'] . "\n\nPedido da " . ($request['via'] === 'URE' ? 'URE' : 'escola') . ' #' . $request['id'] . ' (' . $sheet . '), por ' . $request['requester']
             . ' · ' . $request['via'] . ', em ' . date('d/m/Y H:i', strtotime((string) $request['date_request']))
             . (trim($note) !== '' ? '. Observação da URE: ' . self::text($note, 500) : '');
         $stateId = 0;
@@ -1125,10 +1125,9 @@ class RemoteStatus extends CommonGLPI
     private static function snapshot(array $login, array $machines): array
     {
         global $DB;
-        $list    = [];
-        $checked = RemoteCheck::rows(RemoteCheck::month());
+        $list = [];
         foreach ($machines as $m) {
-            $list[] = ['checked' => isset($checked[$m['itemtype'] . '#' . $m['id']]), 'id' => $m['id'], 'name' => $m['name'], 'serial' => $m['serial'], 'control' => $m['control'], 'ident' => $m['ident'],
+            $list[] = ['id' => $m['id'], 'name' => $m['name'], 'serial' => $m['serial'], 'control' => $m['control'], 'ident' => $m['ident'],
                 'type' => $m['type'], 'category' => $m['category'] ?? $m['type'], 'maker' => $m['maker'], 'status' => $m['status'], 'locked' => $m['locked'], 'base' => $m['base'],
                 'move' => $m['move'] === null ? '' : ($m['move']['status'] === 'waiting' ? 'waiting' : $m['move']['kind']),
                 'where' => $m['move'] === null ? ($m['transfer'] ? 'Em transferência' : '') : RemoteMove::where($m['move'])];
@@ -1160,7 +1159,6 @@ class RemoteStatus extends CommonGLPI
             'id' => (int) $login['entities_id'], 'name' => (string) $login['entity_name'], 'cie' => ltrim((string) $login['cie'], '0'),
             'active' => true, 'salt' => (string) $login['salt'], 'hash' => (string) $login['hash'],
             'iterations' => self::ITERATIONS, 'version' => (string) $login['version'],
-            'month' => RemoteCheck::month(), 'month_name' => RemoteCheck::monthName(RemoteCheck::month()),
             'emails' => self::parseEmails((string) $login['emails']), 'machines' => $list, 'requests' => $requests,
         ];
     }
@@ -1213,8 +1211,8 @@ class RemoteStatus extends CommonGLPI
                 }
             }
             foreach ((array) ($pull['checks'] ?? []) as $batch) {
+                // Inventário do mês, que não existe mais: só esvazia a fila do script antigo.
                 if (is_array($batch)) {
-                    RemoteCheck::ingest($batch);
                     $ack[] = (string) ($batch['uuid'] ?? '');
                 }
             }

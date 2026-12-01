@@ -7,9 +7,9 @@ escola confirmar o retorno). O GLPI é quem chama o Google: nada precisa ser abe
 
 Em **Escolas → Configuração → Transferência para a URE**, informe os e-mails do relatório e o quadro.
 
-## Inventário do mês, termo e painel
+## Inventários, termo e painel
 
-- **Inventário do mês:** só a URE. Em **Sou da URE**, escolha a escola e confirme, uma por uma, o que está lá. No GLPI, acompanhe em **Escolas → Inventário do mês**.
+- **Inventários:** em **Sou da URE**, abra uma escola e veja a página como a escola vê. O que for feito vale no nome da pessoa da URE.
 - **Inservível:** só a URE tira a máquina desse status.
 - **Retirada:** quando o card do Tralla entra na Retirada, a escola recebe um e-mail (uma vez por máquina).
 - **Termo no Assignat-ure:** cadastre uma fonte genérica com identificador `transferencia`, usando a URL e o token de

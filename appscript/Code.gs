@@ -75,20 +75,16 @@ function public_(body) {
       return adminDecide_(adminSession_(body.token), body);
     case 'admin_undo':
       return adminUndo_(adminSession_(body.token), body);
-    case 'admin_inventory':
-      return adminInventory_(adminSession_(body.token, body.auto === true), body);
-    case 'admin_check':
-      return adminCheck_(adminSession_(body.token), body);
-    case 'admin_missing':
-      return adminMissing_(adminSession_(body.token), body);
+    case 'admin_open':
+      return list_(adminSchool_(adminSession_(body.token, body.auto === true), body));
     case 'list':
       return list_(session_(body.token, body.auto === true));
     case 'change':
-      return change_(session_(body.token), body);
+      return change_(member_(body), body);
     case 'ident':
-      return ident_(session_(body.token), body);
+      return ident_(member_(body), body);
     case 'transfer':
-      return transfer_(session_(body.token), body);
+      return transfer_(member_(body), body);
     case 'password':
       return password_(session_(body.token), body);
     case 'logout':
@@ -237,6 +233,20 @@ function session_(token, auto) {
   return { entity: entity, name: session.name, via: session.via };
 }
 
+/** Quem está mexendo: a escola ou, se veio a escola escolhida, a URE. */
+function member_(body) {
+  return body.entity === undefined ? session_(body.token) : adminSchool_(adminSession_(body.token), body);
+}
+
+/** Vai junto no que a URE faz pela escola: o GLPI confere se o acesso ainda vale. */
+function stamp_(session, row) {
+  if (session.admin) {
+    row.user = session.admin.id;
+    row.version = session.admin.version;
+  }
+  return row;
+}
+
 function sessionKey_(token) {
   return 's_' + digest_(String(token || ''));
 }
@@ -259,21 +269,7 @@ function list_(session) {
     }
   });
   var numbers = idents_(entity, outbox_());
-  var counted = {};
-  outbox_().checks.forEach(function (b) {
-    if (b.entity === entity.id && b.month === entity.month) {
-      b.ids.forEach(function (id) { counted[id] = true; });
-    }
-  });
-  entity.machines.forEach(function (m) {
-    m.ident = numbers[m.id] || 0;
-    // O inventário do mês é só da URE.
-    if (session.admin) {
-      m.checked = !!m.checked || !!counted[m.id];
-    } else {
-      delete m.checked;
-    }
-  });
+  entity.machines.forEach(function (m) { m.ident = numbers[m.id] || 0; });
   return {
     ok: true, idents: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
     google: session.via.indexOf('Google ') === 0, statuses: settings_().statuses || [],
@@ -294,6 +290,12 @@ function problems_(body, machines) {
 /** Escola relida dentro da trava: o GLPI pode ter atualizado neste meio-tempo. */
 function fresh_(session) {
   var entity = entity_(session.entity.id);
+  if (session.admin) {
+    if (!entity) {
+      throw new Error('O login desta escola foi desativado.');
+    }
+    return entity;
+  }
   if (!entity || entity.version !== session.entity.version) {
     var expired = new Error('Sua sessão terminou. Entre de novo.');
     expired.expired = true;
@@ -362,13 +364,13 @@ function ident_(session, body) {
       if (box.idents.length >= MAX_OUTBOX) {
         throw new Error('Muitas mudanças esperando o GLPI. Tente mais tarde.');
       }
-      box.idents.push({
+      box.idents.push(stamp_(session, {
         uuid: uuid, entity: entity.id, by: session.name, via: session.via, at: new Date().toISOString(),
         items: Object.keys(chosen).map(function (id) { return { id: Number(id), number: chosen[id] }; })
-      });
+      }));
       write_('saida.json', box);
     }
-    var data = list_({ entity: entity, name: session.name, via: session.via });
+    var data = list_({ entity: entity, name: session.name, via: session.via, admin: session.admin });
     data.done = items.length;
     data.problems = [];
     return data;
@@ -437,7 +439,7 @@ function transfer_(session, body) {
     var entity = fresh_(session);
     var box = outbox_();
     var answer = function (done, problems) {
-      var data = list_({ entity: entity, name: session.name, via: session.via });
+      var data = list_({ entity: entity, name: session.name, via: session.via, admin: session.admin });
       data.done = done;
       data.problems = problems;
       return data;
@@ -469,10 +471,10 @@ function transfer_(session, body) {
     if (box.moves.length >= MAX_OUTBOX) {
       throw new Error('Muitas transferências esperando o GLPI. Tente mais tarde.');
     }
-    box.moves.push({
+    box.moves.push(stamp_(session, {
       uuid: uuid, entity: entity.id, school: entity.name, kind: kind, person: person, doc_type: type, doc: doc, names: chosen.map(function (m) { return m.name; }),
       items: chosen.map(function (m) { return { id: m.id, base: m.base }; }), by: session.name, via: session.via, at: new Date().toISOString()
-    });
+    }));
     write_('saida.json', box);
     return answer(chosen.length, []);
   });
@@ -534,11 +536,7 @@ function change_(session, body) {
         problems: list, reason: list.join('; '), back: back,
         by: session.name, via: session.via, at: new Date().toISOString()
       };
-      if (session.admin) {
-        change.user = session.admin.id;
-        change.version = session.admin.version;
-      }
-      box.changes.push(change);
+      box.changes.push(stamp_(session, change));
       done.push(uuid);
     });
     if (done.length) {
@@ -651,61 +649,10 @@ function adminSchool_(admin, body) {
   var id = Number(body.entity);
   var known = ((admin_().stats || {}).schools || []).some(function (s) { return s.id === id; });
   var entity = known ? entity_(id) : null;
-  if (!entity || !entity.month) {
+  if (!entity) {
     throw new Error('Esta escola ainda não chegou do GLPI. Tente em alguns minutos.');
   }
   return { entity: entity, name: admin.name || admin.login, via: 'URE', admin: admin };
-}
-
-function adminMachines_(session) {
-  var list = list_(session);
-  return {
-    ok: true, entity: session.entity.id, school: list.school, month: session.entity.month, month_name: session.entity.month_name,
-    machines: list.machines, busy: list.requests.filter(function (r) { return r.state === 'sending' && r.status; }).map(function (r) { return r.id; })
-  };
-}
-
-function adminInventory_(admin, body) {
-  return adminMachines_(adminSchool_(admin, body));
-}
-
-/** Confirma as máquinas que estão na escola. Confirmar de novo não muda nada. */
-function adminCheck_(admin, body) {
-  var uuid = String(body.uuid || '');
-  var ids = (Array.isArray(body.ids) ? body.ids : []).map(Number);
-  if (!/^[a-f0-9]{32}$/.test(uuid) || !ids.length || ids.length > MAX_ITEMS) {
-    throw new Error('Pedido inválido.');
-  }
-  return withLock_(function () {
-    var session = adminSchool_(admin, body);
-    var entity = session.entity;
-    var box = outbox_();
-    if (String(body.month || '') !== entity.month) {
-      throw new Error('O mês do inventário mudou. Escolha a escola de novo.');
-    }
-    var valid = ids.filter(function (id, i) {
-      return ids.indexOf(id) === i && !box.checks.some(function (b) { return b.entity === entity.id && b.month === entity.month && b.ids.indexOf(id) >= 0; })
-        && entity.machines.some(function (m) { return m.id === id && !m.locked && !m.checked; });
-    });
-    if (valid.length && !box.checks.some(function (b) { return b.uuid === uuid; })) {
-      if (box.checks.length >= MAX_OUTBOX) {
-        throw new Error('Muitas confirmações esperando o GLPI. Tente mais tarde.');
-      }
-      box.checks.push({ uuid: uuid, entity: entity.id, month: entity.month, ids: valid, by: session.name, via: 'URE', user: admin.id, version: admin.version });
-      write_('saida.json', box);
-    }
-    return adminMachines_(session);
-  });
-}
-
-/** Não achei: vira Não localizado, no nome da pessoa da URE. */
-function adminMissing_(admin, body) {
-  var session = adminSchool_(admin, body);
-  var result = change_(session, { status: 'Não localizado', items: [body.item] });
-  if (result.problems.length) {
-    throw new Error(result.problems[0].error);
-  }
-  return adminMachines_(adminSchool_(admin, body));
 }
 
 /** Só registra a decisão: quem confere a permissão e aplica é o GLPI. */
@@ -782,7 +729,7 @@ function pull_(settings) {
     CacheService.getScriptCache().remove('config');
   }
   var box = outbox_();
-  return { ok: true, changes: box.changes.slice(0, 100), moves: box.moves.slice(0, 50), idents: box.idents.slice(0, 50), checks: box.checks.slice(0, 100), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
+  return { ok: true, changes: box.changes.slice(0, 100), moves: box.moves.slice(0, 50), idents: box.idents.slice(0, 50), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
 }
 
 function push_(entity) {
@@ -824,7 +771,7 @@ function ack_(uuids) {
   (Array.isArray(uuids) ? uuids : []).forEach(function (uuid) { done[uuid] = true; });
   var box = outbox_();
   var keep = function (row) { return !done[row.uuid]; };
-  write_('saida.json', { changes: box.changes.filter(keep), moves: box.moves.filter(keep), idents: box.idents.filter(keep), checks: box.checks.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep), decisions: box.decisions.filter(keep) });
+  write_('saida.json', { changes: box.changes.filter(keep), moves: box.moves.filter(keep), idents: box.idents.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep), decisions: box.decisions.filter(keep) });
   return { ok: true };
 }
 
@@ -856,7 +803,7 @@ function entity_(id) {
 
 function outbox_() {
   var box = read_('saida.json') || {};
-  return { changes: box.changes || [], moves: box.moves || [], idents: box.idents || [], checks: box.checks || [], events: box.events || [], passwords: box.passwords || [], decisions: box.decisions || [] };
+  return { changes: box.changes || [], moves: box.moves || [], idents: box.idents || [], events: box.events || [], passwords: box.passwords || [], decisions: box.decisions || [] };
 }
 
 /** Para o log do GLPI. Chamar sempre dentro de withLock_. */

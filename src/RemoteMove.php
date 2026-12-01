@@ -139,7 +139,10 @@ class RemoteMove
         $login    = $DB->request(['FROM' => RemoteStatus::LOGINS, 'WHERE' => ['entities_id' => $entityId], 'LIMIT' => 1])->current();
         $at       = strtotime(RemoteStatus::text($m['at'] ?? '', 40));
         $note     = '';
-        if (!is_array($login) || (int) $login['is_active'] !== 1) {
+        $userId   = isset($m['user']) && RemoteStatus::validAdmin($m) ? (int) $m['user'] : 0;
+        if (isset($m['user']) && $userId === 0) {
+            $note = 'O acesso da URE não vale mais.';
+        } elseif (!is_array($login) || (int) $login['is_active'] !== 1) {
             $note = 'O login desta escola está desativado.';
         } elseif ($kind === '') {
             $note = 'Destino inválido.';
@@ -192,8 +195,8 @@ class RemoteMove
             foreach ($valid ? $accepted : [] as $id => $machine) {
                 $status = 'waiting';
                 if ($kind === 'tech') {
-                    $status = self::toMaintenance($machine, [], 'Enviado pela escola à assistência técnica. Transferência #' . $moveId
-                        . ', responsável ' . $person . ', por ' . RemoteStatus::text($m['by'] ?? '', 120) . ' · ' . RemoteStatus::text($m['via'] ?? '', 120) . '.', 0) ? 'out' : 'dropped';
+                    $status = self::toMaintenance($machine, [], 'Enviado pela ' . ($userId > 0 ? 'URE' : 'escola') . ' à assistência técnica. Transferência #' . $moveId
+                        . ', responsável ' . $person . ', por ' . RemoteStatus::text($m['by'] ?? '', 120) . ' · ' . RemoteStatus::text($m['via'] ?? '', 120) . '.', $userId) ? 'out' : 'dropped';
                 }
                 $DB->insert(self::ITEMS, [
                     'moves_id' => $moveId, 'itemtype' => $machine['itemtype'], 'items_id' => $id, 'item_name' => mb_substr($machine['name'], 0, 255),
