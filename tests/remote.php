@@ -85,6 +85,7 @@ namespace {
             return true;
         }
         public function delete(string $t, array $w): bool { $this->t[$t] = array_values(array_filter($this->t[$t] ?? [], fn ($r) => !$this->match($r, $w))); return true; }
+        public function tableExists(string $t): bool { return isset($this->t[$t]); }
         public function getAffectedRows(): int { return $this->affected; }
         public function beginTransaction(): void { $this->saved = $this->t; }
         public function commit(): void { $this->saved = null; }
@@ -196,6 +197,13 @@ namespace Test {
     $ok(array_column($pushed[2]['machines'], 'id') === [21], 'cada escola recebe só as máquinas dela');
     $ok($pushed[1]['machines'][1]['locked'] === true, 'transferência vai marcada');
     $ok(R::sync(true)['pushed'] === 0, 'sem mudança não reenvia');
+    $ok($pushed[1]['machines'][0]['category'] === 'Notebook', 'sem categoria no cadastro, vale o tipo');
+    $baseBefore = $pushed[1]['machines'][0]['base'];
+    $DB->t['glpi_assets_customfielddefinitions'] = [['id' => 5, 'system_name' => 'categoria_equipamento', 'type' => 'StringType', 'itemtype' => '']];
+    $DB->update('glpi_assets_assets', ['custom_fields' => '{"5":"Notebook Multiplica"}'], ['id' => 11]);
+    R::sync(true);
+    $ok($pushed[1]['machines'][0]['category'] === 'Notebook Multiplica' && $pushed[1]['machines'][1]['category'] === 'Notebook', 'categoria vem do cadastro da máquina');
+    $ok($pushed[1]['machines'][0]['base'] === $baseBefore, 'categoria não provoca conflito');
     $base = static function (int $id) use (&$pushed): string {
         foreach ($pushed as $e) {
             foreach ($e['machines'] as $m) {

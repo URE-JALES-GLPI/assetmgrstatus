@@ -44,7 +44,8 @@ main{padding:16px 16px 120px;max-width:1080px;margin:0 auto}
 .chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:99px;padding:7px 14px;font-size:14px;font-weight:600}
 .chip[aria-pressed=true]{background:var(--pri);border-color:var(--pri);color:var(--on)}
 .list{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(310px,1fr))}
-.filters.three{grid-template-columns:1fr auto auto}
+.filters.three{grid-template-columns:minmax(180px,1fr) minmax(150px,190px) minmax(170px,240px) auto}
+@media(max-width:860px){.filters.three{grid-template-columns:1fr 1fr}}
 .seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card)}
 .seg button{flex:1;border:0;background:none;min-height:44px;padding:6px 16px;font-weight:600;color:var(--muted)}
 .seg button[aria-pressed=true]{background:var(--pri);color:var(--on)}.seg button:focus-visible{outline-offset:-3px}
@@ -130,7 +131,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   <main>
     <p class="msg" id="msg" role="status" hidden></p>
     <div id="viewM">
-      <div class="filters three"><input id="search" type="search" placeholder="Nome, nº de série ou controle" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
+      <div class="filters three"><input id="search" type="search" placeholder="Nome, nº de série ou controle" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><select id="cat" aria-label="Categoria do dispositivo"></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
       <div class="chips" id="chips"></div>
       <div class="list" id="list"></div>
       <button class="btn ghost more" id="more" hidden>Mostrar mais</button>
@@ -229,18 +230,28 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     });
     $('school').textContent = data.school;
     $('who').textContent = data.name + ' · atualizado em ' + date(data.updated);
-    var types = data.machines.map(function (m) { return m.type; }).filter(function (t, i, a) { return a.indexOf(t) === i; }).sort();
-    var keep = $('type').value;
-    $('type').replaceChildren.apply($('type'), [''].concat(types).map(function (t) { var o = el('option', '', t || 'Todos os tipos'); o.value = t; return o; }));
-    $('type').value = types.indexOf(keep) >= 0 ? keep : '';
+    options();
     render();
   }
 
+  // Dados enviados antes da categoria existir continuam funcionando com o tipo.
+  function category(m) { return m.category || m.type; }
+  function fill(select, label, values) {
+    var keep = select.value, list = values.filter(function (t, i, a) { return t && a.indexOf(t) === i; }).sort(function (a, b) { return a.localeCompare(b, 'pt-BR'); });
+    select.replaceChildren.apply(select, [''].concat(list).map(function (t) { var o = el('option', '', t || label); o.value = t; return o; }));
+    select.value = list.indexOf(keep) >= 0 ? keep : '';
+  }
+  /** Com um tipo escolhido, só aparecem as categorias dele. */
+  function options() {
+    fill($('type'), 'Todos os tipos', data.machines.map(function (m) { return m.type; }));
+    fill($('cat'), 'Todas as categorias', data.machines.filter(function (m) { return !$('type').value || m.type === $('type').value; }).map(category));
+  }
+
   function base() {
-    var words = plain($('search').value).split(/\s+/).filter(Boolean), type = $('type').value;
+    var words = plain($('search').value).split(/\s+/).filter(Boolean), type = $('type').value, cat = $('cat').value;
     return data.machines.filter(function (m) {
-      var text = plain([m.name, m.serial, m.control, m.maker, m.type].join(' '));
-      return (!type || m.type === type) && words.every(function (w) { return text.indexOf(w) >= 0; });
+      var text = plain([m.name, m.serial, m.control, m.maker, m.type, category(m)].join(' '));
+      return (!type || m.type === type) && (!cat || category(m) === cat) && words.every(function (w) { return text.indexOf(w) >= 0; });
     });
   }
 
@@ -273,7 +284,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       if (box.checked) { selected[m.id] = true; } else { delete selected[m.id]; }
       c.classList.toggle('sel', box.checked); bar();
     };
-    info.append(el('b', '', m.name || 'Sem nome'), el('div', 'sub', [m.type, m.maker].filter(Boolean).join(' · ')));
+    info.append(el('b', '', m.name || 'Sem nome'), el('div', 'sub', [category(m), m.maker].filter(Boolean).join(' · ')));
     info.append(el('div', 'sub', [m.serial && 'Série ' + m.serial, m.control && 'Controle ' + m.control].filter(Boolean).join(' · ') || 'Sem número de série'));
     foot.append(el('span', 'pill ' + (TONES[m.status] || ''), m.status));
     if (m.locked) { foot.append(el('span', 'note', 'Em transferência')); }
@@ -367,7 +378,8 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('clear').onclick = function () { selected = {}; render(); };
   $('openMany').onclick = function () { ask(data.machines.filter(function (m) { return selected[m.id]; })); };
   $('more').onclick = function () { shown += PAGE; render(); };
-  $('search').oninput = $('type').onchange = function () { shown = PAGE; render(); };
+  $('search').oninput = $('cat').onchange = function () { shown = PAGE; render(); };
+  $('type').onchange = function () { shown = PAGE; options(); render(); };
   $('tabM').onclick = function () { tab('M'); };
   $('tabR').onclick = function () { tab('R'); };
   // Lista é o padrão; a escolha fica guardada neste aparelho.

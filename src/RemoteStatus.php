@@ -581,6 +581,79 @@ class RemoteStatus extends CommonGLPI
         return $result;
     }
 
+    /**
+     * Categoria de cada máquina como sai na planilha oficial (Mafasa). Sem o Mafasa, vale a do
+     * cadastro e, por último, o tipo.
+     * @param int[] $ids
+     * @return array<int, string>
+     */
+    private static function categories(array $ids): array
+    {
+        global $DB;
+        if ($ids === []) {
+            return [];
+        }
+        $types = [];
+        foreach ($DB->request(['SELECT' => ['id', 'system_name'], 'FROM' => 'glpi_assets_assetdefinitions', 'WHERE' => ['system_name' => self::TYPES]]) as $row) {
+            $types[(int) $row['id']] = (string) $row['system_name'];
+        }
+        // Campo "categoria_equipamento": texto ou lista, conforme o tipo de ativo.
+        $fields = [];
+        if ($DB->tableExists('glpi_assets_customfielddefinitions')) {
+            foreach ($DB->request(['SELECT' => ['id', 'itemtype', 'type'], 'FROM' => 'glpi_assets_customfielddefinitions',
+                'WHERE' => ['system_name' => 'categoria_equipamento']]) as $row) {
+                $options  = null;
+                $itemtype = (string) ($row['itemtype'] ?? '');
+                if (str_ends_with((string) $row['type'], '\\DropdownType') && $itemtype !== '' && class_exists($itemtype)) {
+                    $options = self::names(getTableForItemType($itemtype));
+                }
+                $fields[(int) $row['id']] = $options;
+            }
+        }
+        $sheet = '\\GlpiPlugin\\Mafasa\\InventorySheet';
+        $lists = null;
+        if (class_exists($sheet) && is_callable([$sheet, 'mapRow'])) {
+            $file  = dirname((string) (new \ReflectionClass($sheet))->getFileName(), 2) . '/resources/planilha-listas.json';
+            $lists = is_readable($file) ? json_decode((string) file_get_contents($file), true) : null;
+        }
+        $makers = self::names('glpi_manufacturers');
+        $models = self::names('glpi_assets_assetmodels');
+        $kinds  = self::names('glpi_assets_assettypes');
+        $labels = MaintenanceRecord::getAssetTypes();
+        $cache  = [];
+        $result = [];
+        foreach ($DB->request(['SELECT' => ['id', 'custom_fields', 'manufacturers_id', 'assets_assetmodels_id', 'assets_assettypes_id', 'assets_assetdefinitions_id'],
+            'FROM' => 'glpi_assets_assets', 'WHERE' => ['id' => $ids]]) as $row) {
+            $type   = $types[(int) $row['assets_assetdefinitions_id']] ?? '';
+            $custom = json_decode((string) ($row['custom_fields'] ?? ''), true);
+            $choice = '';
+            foreach ($fields as $fieldId => $options) {
+                $value = is_array($custom) ? ($custom[$fieldId] ?? '') : '';
+                $value = is_array($value) ? ($value[0] ?? '') : $value;
+                $value = $options !== null ? (string) ($options[(int) $value] ?? '') : (is_scalar($value) ? trim((string) $value) : '');
+                $choice = $value !== '' ? $value : $choice;
+            }
+            $brand = $makers[(int) ($row['manufacturers_id'] ?? 0)] ?? '';
+            $model = $models[(int) ($row['assets_assetmodels_id'] ?? 0)] ?? '';
+            $kind  = $kinds[(int) ($row['assets_assettypes_id'] ?? 0)] ?? '';
+            $key   = implode("\0", [$type, $brand, $model, $kind, $choice]);
+            if (!isset($cache[$key])) {
+                $name = '';
+                if (is_array($lists)) {
+                    try {
+                        $mapped = $sheet::mapRow($lists, strtolower($type), ['brand' => $brand, 'model' => $model, 'category' => $choice, 'type' => $kind]);
+                        $name   = (string) ($mapped[1]['categoria'] ?? '');
+                    } catch (Throwable $e) {
+                        $name = '';
+                    }
+                }
+                $cache[$key] = $name ?: ($choice ?: ($labels[$type]['label'] ?? ''));
+            }
+            $result[(int) $row['id']] = $cache[$key];
+        }
+        return $result;
+    }
+
     private static function machine(int $id): ?array
     {
         return self::machines(['id' => $id])[$id] ?? null;
@@ -831,7 +904,7 @@ class RemoteStatus extends CommonGLPI
         $list = [];
         foreach ($machines as $m) {
             $list[] = ['id' => $m['id'], 'name' => $m['name'], 'serial' => $m['serial'], 'control' => $m['control'],
-                'type' => $m['type'], 'maker' => $m['maker'], 'status' => $m['status'], 'locked' => $m['locked'], 'base' => $m['base']];
+                'type' => $m['type'], 'category' => $m['category'] ?? $m['type'], 'maker' => $m['maker'], 'status' => $m['status'], 'locked' => $m['locked'], 'base' => $m['base']];
         }
         $requests = [];
         // Os pendentes vão sempre, mesmo os antigos: é o que impede pedido repetido na página.
@@ -933,7 +1006,10 @@ class RemoteStatus extends CommonGLPI
         $complete = true;
         $pushed   = 0;
         $byEntity = [];
-        foreach (self::machines([]) as $m) {
+        $machines   = self::machines([]);
+        $categories = self::categories(array_keys($machines));
+        foreach ($machines as $m) {
+            $m['category'] = $categories[$m['id']] ?? $m['type'];
             $byEntity[$m['entities_id']][] = $m;
         }
         $admin = self::adminSnapshot();
