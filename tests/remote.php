@@ -1,0 +1,299 @@
+<?php
+// Testa RemoteStatus + MaintenanceRecord::saveRecord com banco de mentira, sem GLPI: php tests/remote.php
+namespace {
+    error_reporting(E_ALL);
+    set_error_handler(static function ($n, $m, $f, $l) { throw new ErrorException($m, 0, $n, $f, $l); });
+    if (PHP_SAPI !== 'cli') {
+        exit;
+    }
+    define('GLPI_ROOT', __DIR__);
+    define('READ', 1);
+    define('UPDATE', 2);
+    class CommonGLPI {}
+    class CommonDBTM extends CommonGLPI {}
+    class GLPIKey
+    {
+        public function encrypt($v) { return strrev($v); }
+        public function decrypt($v) { return strrev($v); }
+    }
+    class Session
+    {
+        public static $user = 7;
+        public static $rights = true;
+        public static function haveRight($a, $b) { return self::$rights; }
+        public static function getLoginUserID() { return self::$user; }
+    }
+    function countElementsInTable($t, $w) { global $DB; return $DB->request(['FROM' => $t, 'WHERE' => $w])->count(); }
+
+    class Rows extends ArrayIterator {}
+
+    class FakeDB
+    {
+        public array $t = [];
+        public bool $lock = true;
+        private int $affected = 0;
+        private ?array $saved = null;
+        public $onInsert = null;
+
+        private function match(array $row, array $where): bool
+        {
+            foreach ($where as $k => $v) {
+                $cur = $row[$k] ?? null;
+                if (is_array($v) && ($v[0] ?? null) === '>') {
+                    $ok = $cur > $v[1];
+                } elseif (is_array($v)) {
+                    $ok = in_array((string) $cur, array_map('strval', $v), true);
+                } else {
+                    $ok = (string) $cur === (string) $v;
+                }
+                if (!$ok) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        public function request(array $q): Rows
+        {
+            $rows = array_values(array_filter($this->t[$q['FROM']] ?? [], fn ($r) => $this->match($r, $q['WHERE'] ?? [])));
+            if (($q['ORDER'][0] ?? '') === 'id DESC') {
+                $rows = array_reverse($rows);
+            }
+            return new Rows(array_slice($rows, 0, $q['LIMIT'] ?? null));
+        }
+        public function insert(string $t, array $v): bool
+        {
+            if ($this->onInsert) {
+                ($this->onInsert)($t, $v);
+            }
+            foreach ($this->t[$t] ?? [] as $r) {
+                if (($v['uuid'] ?? null) !== null && ($r['uuid'] ?? null) === $v['uuid']) {
+                    throw new RuntimeException('Duplicate entry');
+                }
+            }
+            $this->t[$t][] = $v + ['pushed_sha' => '', 'id' => count($this->t[$t] ?? []) + 1];
+            return true;
+        }
+        public function update(string $t, array $v, array $w): bool
+        {
+            $this->affected = 0;
+            foreach ($this->t[$t] ?? [] as $i => $r) {
+                if ($this->match($r, $w)) {
+                    $this->t[$t][$i] = $v + $r;
+                    $this->affected++;
+                }
+            }
+            return true;
+        }
+        public function getAffectedRows(): int { return $this->affected; }
+        public function beginTransaction(): void { $this->saved = $this->t; }
+        public function commit(): void { $this->saved = null; }
+        public function rollBack(): void { $this->t = $this->saved; $this->saved = null; }
+        public function getLock($n): bool { return $this->lock; }
+        public function releaseLock($n) {}
+    }
+
+    require __DIR__ . '/../src/MaintenanceRecord.php';
+    require __DIR__ . '/../src/RemoteStatus.php';
+}
+
+namespace Test {
+
+    use GlpiPlugin\Assetmgrstatus\RemoteStatus as R;
+
+    $n = 0;
+    $ok = static function ($v, string $label) use (&$n): void {
+        if (!$v) {
+            fwrite(STDERR, "FALHOU: $label\n");
+            exit(1);
+        }
+        $n++;
+        echo "ok $label\n";
+    };
+    $fails = static function (callable $f): string {
+        try {
+            $f();
+        } catch (\RuntimeException $e) {
+            return $e->getMessage();
+        }
+        return '';
+    };
+    $REC  = 'glpi_plugin_assetmgrstatus_records';
+    $HIST = 'glpi_plugin_assetmgrstatus_histories';
+    $TYPE = 'Glpi\\CustomAsset\\NotebookAsset';
+    $DB = $GLOBALS['DB'] = new \FakeDB();
+    $asset = static fn (int $id, int $ent, int $state = 1, int $def = 2): array => ['id' => $id, 'name' => "NB$id", 'serial' => "S$id", 'otherserial' => '',
+        'states_id' => $state, 'entities_id' => $ent, 'manufacturers_id' => 1, 'assets_assetdefinitions_id' => $def, 'is_deleted' => 0, 'is_template' => 0];
+    $DB->t = [
+        'glpi_entities' => [['id' => 0, 'name' => 'URE'], ['id' => 1, 'name' => 'EE Um'], ['id' => 2, 'name' => 'EE Dois']],
+        'glpi_states' => [['id' => 1, 'name' => 'Estoque'], ['id' => 9, 'name' => 'Ativo'], ['id' => 10, 'name' => 'Inativo'], ['id' => 16, 'name' => 'Manutenção'], ['id' => 30, 'name' => 'Não localizado']],
+        'glpi_manufacturers' => [['id' => 1, 'name' => 'Positivo']],
+        'glpi_assets_assetdefinitions' => [['id' => 2, 'system_name' => 'Notebook'], ['id' => 3, 'system_name' => 'Switch']],
+        'glpi_assets_assets' => [$asset(11, 1), $asset(12, 1), $asset(13, 1), $asset(14, 1, 1, 3), $asset(15, 1), $asset(16, 1), $asset(21, 2)],
+        $REC => [
+            ['id' => 1, 'itemtype' => $TYPE, 'items_id' => 12, 'am_status' => 'manutencao', 'transfer_status' => 'transferido', 'date_mod' => '2026-01-01 00:00:00', 'components' => '[]', 'reason' => ''],
+            ['id' => 2, 'itemtype' => $TYPE, 'items_id' => 13, 'am_status' => 'ativo', 'transfer_status' => null, 'date_mod' => '2026-01-01 00:00:00', 'components' => '{"screen":"trincada"}', 'reason' => 'antigo', 'users_id_tech' => 5, 'expected_return_date' => null],
+        ],
+        $HIST => [],
+    ];
+
+    $ok($fails(fn () => R::saveSettings('http://mal.com/exec', 'x', '', [])) !== '', 'URL fora do Google recusada');
+    $ok($fails(fn () => R::saveSettings('', '', '', ['Danificado' => 'roubado'])) !== '', 'status inválido no mapa recusado');
+    R::saveSettings('https://script.google.com/macros/s/ABC/exec', 'segredo', '', []);
+    $ok(R::configured() && $DB->t[R::SETTINGS][0]['secret_encrypted'] !== 'segredo', 'segredo guardado cifrado');
+
+    $p = R::saveLogin(1, '27054', "Um@educacao.sp.gov.br", true, '');
+    $row = $DB->t[R::LOGINS][0];
+    $ok(preg_match('/^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/', $p) === 1 && strpos(json_encode($DB->t), $p) === false, 'senha gerada e nunca guardada em texto');
+    $ok($row['hash'] === hash_pbkdf2('sha256', $p, $row['salt'], 20000, 64) && strlen($row['hash']) === 64, 'hash PBKDF2 com sal');
+    $ok($fails(fn () => R::saveLogin(2, '27054', '', true)) !== '', 'CIE repetido recusado');
+    $ok($fails(fn () => R::saveLogin(2, '27066', 'um@educacao.sp.gov.br', true)) !== '', 'e-mail de duas escolas recusado');
+    $ok($fails(fn () => R::saveLogin(2, '27066', '', true, 'curta')) !== '', 'senha curta recusada');
+    $v = $row['version'];
+    R::saveLogin(1, '27054', 'um@educacao.sp.gov.br', true);
+    $ok($DB->t[R::LOGINS][0]['version'] === $v, 'salvar sem mudar não derruba sessões');
+    R::saveLogin(1, '27054', 'um@educacao.sp.gov.br', true, 'outra-senha-1');
+    $ok($DB->t[R::LOGINS][0]['version'] !== $v, 'senha nova derruba sessões');
+    R::saveLogin(2, '27066', '', true, '');
+
+    // Apps Script de mentira
+    $box = ['changes' => [], 'events' => []];
+    $pushed = [];
+    $fail = null;
+    $calls = [];
+    R::$transport = function (array $b) use (&$box, &$pushed, &$fail, &$calls): array {
+        $calls[] = $b['action'];
+        if ($b['secret'] !== 'segredo') {
+            return ['ok' => false, 'error' => 'Segredo inválido.'];
+        }
+        if ($fail === $b['action']) {
+            throw new \RuntimeException('rede caiu');
+        }
+        if ($b['action'] === 'push') {
+            $pushed[$b['entity']['id']] = $b['entity'];
+        }
+        if ($b['action'] === 'ack') {
+            foreach (['changes', 'events'] as $k) {
+                $box[$k] = array_values(array_filter($box[$k], fn ($c) => !in_array($c['uuid'], $b['uuids'], true)));
+            }
+        }
+        return ['ok' => true] + $box;
+    };
+    $r = R::sync(true);
+    $ids = array_column($pushed[1]['machines'], 'id');
+    $ok($r['pushed'] === 2 && $ids === [11, 12, 13, 15, 16], 'envia por escola só os tipos permitidos (sem switch)');
+    $ok(array_column($pushed[2]['machines'], 'id') === [21], 'cada escola recebe só as máquinas dela');
+    $ok($pushed[1]['machines'][1]['locked'] === true, 'transferência vai marcada');
+    $ok(R::sync(true)['pushed'] === 0, 'sem mudança não reenvia');
+    $base = static function (int $id) use (&$pushed): string {
+        foreach ($pushed as $e) {
+            foreach ($e['machines'] as $m) {
+                if ($m['id'] === $id) {
+                    return $m['base'];
+                }
+            }
+        }
+        return '';
+    };
+    $mk = static fn (int $ent, int $id, string $st = 'Danificado', array $x = []): array => $x + ['uuid' => bin2hex(random_bytes(16)), 'entity' => $ent, 'id' => $id, 'base' => $base($id),
+        'status' => $st, 'reason' => 'tela quebrada', 'by' => 'Ana Souza', 'via' => 'CIE 27054', 'at' => gmdate('c')];
+    $get = static function (string $uuid) use ($DB): array {
+        foreach ($DB->t[R::REQUESTS] as $r) {
+            if ($r['uuid'] === $uuid) {
+                return $r;
+            }
+        }
+        return [];
+    };
+
+    $c = $mk(1, 11);
+    $box['changes'] = [$c];
+    $box['events'] = [['uuid' => bin2hex(random_bytes(16)), 'text' => 'EE Um: Ana entrou']];
+    $fail = 'push';
+    $ok($fails(fn () => R::sync()) === 'rede caiu' && count($box['changes']) === 1, 'queda no meio: não confirma, o pedido continua na fila');
+    $fail = null;
+    $logs = count($DB->t[R::LOGS]);
+    $r = R::sync();
+    $ok($r['received'] === 0 && count(array_filter($DB->t[R::REQUESTS], fn ($x) => $x['uuid'] === $c['uuid'])) === 1 && $box['changes'] === [], 'cron repetido não duplica e confirma');
+    $ok(count($DB->t[R::LOGS]) === $logs, 'evento do log não duplica');
+    $ok($get($c['uuid'])['state'] === 'pending' && $DB->t[$HIST] === [] && $DB->t['glpi_assets_assets'][0]['states_id'] === 1, 'receber não muda o status: espera aprovação');
+    $ok(count($pushed[1]['requests']) === 1 && !isset($pushed[1]['requests'][0]['entity']), 'pedido volta para a página da escola');
+    $DB->lock = false;
+    $ok($fails(fn () => R::sync()) !== '', 'duas sincronizações ao mesmo tempo não rodam');
+    $DB->lock = true;
+
+    $bad = [
+        'outra escola' => [$mk(2, 11), 'invalid'], 'máquina inexistente' => [$mk(1, 999), 'invalid'], 'em transferência' => [$mk(1, 12), 'invalid'],
+        'tipo não permitido' => [$mk(1, 14), 'invalid'], 'status inventado' => [$mk(1, 13, 'Roubado'), 'invalid'], 'sem motivo' => [$mk(1, 13, 'Danificado', ['reason' => ' ']), 'invalid'],
+        'conflito na chegada' => [$mk(1, 13, 'Danificado', ['base' => 'velho']), 'conflict'], 'segundo pedido da máquina' => [$mk(1, 11), 'invalid'], 'escola sem login' => [$mk(0, 13), 'invalid'],
+    ];
+    foreach ($bad as $label => [$x, $state]) {
+        R::ingest($x);
+        $ok($get($x['uuid'])['state'] === $state, $label . ': ' . $state);
+    }
+    $ok($get($bad['outra escola'][0]['uuid'])['item_name'] === '', 'nome da máquina de outra escola não volta para quem pediu');
+    $ok(R::ingest(['uuid' => "x' OR 1=1"]) === false && R::ingest(['uuid' => ['a']]) === false, 'número de pedido malformado ignorado');
+    $ok(R::ingest(['uuid' => bin2hex(random_bytes(16)), 'status' => ['x'], 'reason' => ['y'], 'id' => '1', 'entity' => '1']) === true, 'campos de tipo errado não quebram');
+
+    \Session::$rights = false;
+    $ok($fails(fn () => R::decide(1, true)) !== '' && $get($c['uuid'])['state'] === 'pending', 'sem permissão não aprova');
+    \Session::$rights = true;
+    $id = $get($c['uuid'])['id'];
+    $ok(R::decide($id, true, 'ok') === 'applied', 'aprovar aplica');
+    $h = $DB->t[$HIST][0];
+    $ok($h['status_new'] === 'inativo' && $h['users_id'] === 7 && str_contains($h['reason'], 'Ana Souza') && str_contains($h['reason'], 'Danificado') && str_contains($h['reason'], 'CIE 27054'), 'histórico com quem pediu, por onde e quem aprovou');
+    $ok($DB->t['glpi_assets_assets'][0]['states_id'] === 10, 'estado do GLPI atualizado pela regra do plugin');
+    $ok($fails(fn () => R::decide($id, true)) !== '' && count($DB->t[$HIST]) === 1, 'aprovar duas vezes não aplica de novo');
+
+    $c = $mk(1, 13, 'Não localizado');
+    R::ingest($c);
+    R::decide($get($c['uuid'])['id'], true);
+    $ok($DB->t['glpi_assets_assets'][2]['states_id'] === 30, 'Não localizado usa o estado próprio do GLPI');
+    $ok(end($DB->t[$HIST])['components'] === '{"screen":"trincada"}' && $DB->t[$REC][1]['users_id_tech'] === 5, 'mantém Componentes Afetados e técnico');
+
+    $c = $mk(1, 15);
+    R::ingest($c);
+    $DB->update('glpi_assets_assets', ['states_id' => 9], ['id' => 15]);
+    $before = count($DB->t[$HIST]);
+    $ok(R::decide($get($c['uuid'])['id'], true) === 'conflict' && count($DB->t[$HIST]) === $before && $DB->t['glpi_assets_assets'][4]['states_id'] === 9, 'mudou no GLPI antes de aprovar: conflito, nada gravado');
+
+    R::sync(true);
+    $c = $mk(1, 16);
+    R::ingest($c);
+    $DB->t[$REC][] = ['id' => 9, 'itemtype' => $TYPE, 'items_id' => 16, 'am_status' => 'ativo', 'transfer_status' => 'transferido', 'date_mod' => '', 'components' => ''];
+    $ok(R::decide($get($c['uuid'])['id'], true) === 'invalid', 'entrou em transferência antes de aprovar: não aplica');
+    array_pop($DB->t[$REC]);
+
+    $c = $mk(1, 16);
+    R::ingest($c);
+    $DB->onInsert = static function (string $t) use ($HIST): void {
+        if ($t === $HIST) {
+            throw new \RuntimeException('banco caiu');
+        }
+    };
+    $records = count($DB->t[$REC]);
+    $ok($fails(fn () => R::decide($get($c['uuid'])['id'], true)) === 'banco caiu' && $get($c['uuid'])['state'] === 'pending' && count($DB->t[$REC]) === $records, 'erro no meio desfaz tudo e o pedido volta a pendente');
+    $DB->onInsert = null;
+    $ok(R::decide($get($c['uuid'])['id'], false, 'conferir antes') === 'rejected' && count($DB->t[$REC]) === $records, 'recusar não muda a máquina');
+    R::sync(true);
+    $ok(in_array('conferir antes', array_column($pushed[1]['requests'], 'note'), true), 'motivo da recusa volta para a escola');
+
+    $c = $mk(2, 21);
+    R::ingest($c);
+    $DB->update('glpi_assets_assets', ['entities_id' => 1], ['id' => 21]);
+    $ok(R::decide($get($c['uuid'])['id'], true) === 'invalid', 'máquina trocou de escola antes de aprovar: não aplica');
+    R::saveLogin(2, '27066', '', false);
+    R::sync(true);
+    $ok($pushed[2] === ['id' => 2, 'active' => false], 'login desativado: nada da escola vai para o Google');
+    $c = $mk(2, 21);
+    R::ingest($c);
+    $ok($get($c['uuid'])['state'] === 'invalid', 'pedido de login desativado não é aceito');
+    $box['empty'] = true;
+    $ok(R::sync()['pushed'] === 2, 'script novo recebe tudo de novo');
+    unset($box['empty']);
+    $calls = [];
+    R::sync();
+    $ok($calls === ['pull'], 'minuto sem novidade faz uma chamada só');
+    $fail = 'pull';
+    $ok(R::cronSyncRemote() === 0 && $DB->t[R::SETTINGS][0]['last_error'] === 'rede caiu', 'cron registra a falha sem quebrar');
+    echo "$n testes passaram\n";
+}

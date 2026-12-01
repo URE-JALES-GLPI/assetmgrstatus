@@ -1,0 +1,545 @@
+/**
+ * [URE] Inventário de Ativos: página das escolas (Google Apps Script).
+ *
+ * O GLPI fica em rede interna, então o Google nunca chama o GLPI: é o GLPI que chama este script
+ * para enviar as máquinas (push), buscar os pedidos (pull) e confirmar que os guardou (ack).
+ * Aqui nada muda status: a página só registra pedidos, que a URE aprova no GLPI.
+ *
+ * No Drive ficam um arquivo por escola, um índice e a fila de saída. Senhas chegam do GLPI já como
+ * hash com sal. O segredo fica nas propriedades do script, nunca neste arquivo.
+ *
+ * Funções sem "_" no fim podem ser chamadas pela página: só configurar, doGet, doPost e api.
+ */
+var FOLDER_NAME = 'Inventário de Ativos - página das escolas';
+var MAX_FAILS = 5;
+var LOCK_MINUTES = 15;
+var IDLE_SECONDS = 30 * 60;
+var SESSION_HOURS = 8;
+var MAX_ITEMS = 50;
+var MAX_OUTBOX = 2000;
+var MAX_EVENTS = 300;
+
+/** Rode uma vez pelo editor: cria a pasta e o segredo e mostra o segredo no registro. */
+function configurar() {
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('FOLDER_ID')) {
+    props.setProperty('FOLDER_ID', DriveApp.createFolder(FOLDER_NAME).getId());
+  }
+  if (!props.getProperty('SECRET')) {
+    props.setProperty('SECRET', (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''));
+  }
+  // Só para o Google pedir já a autorização usada pelo botão "Entrar com Google".
+  UrlFetchApp.getRequest('https://oauth2.googleapis.com/tokeninfo');
+  Logger.log('Segredo para colar no GLPI: ' + props.getProperty('SECRET'));
+}
+
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle('Máquinas da escola')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function doPost(e) {
+  try {
+    var body = JSON.parse(e.postData.contents);
+    return json_(body && body.secret !== undefined ? glpi_(body) : public_(body));
+  } catch (error) {
+    return json_(failure_(error));
+  }
+}
+
+/** Chamada da página quando aberta pelo endereço do próprio script. */
+function api(body) {
+  try {
+    return public_(body);
+  } catch (error) {
+    return failure_(error);
+  }
+}
+
+// ---------------------------------------------------------------- página
+
+function public_(body) {
+  switch (String(body && body.action || '')) {
+    case 'boot':
+      return { ok: true, client_id: settings_().client_id || '' };
+    case 'login':
+      return login_(body);
+    case 'google':
+      return google_(body);
+    case 'list':
+      return list_(session_(body.token, body.auto === true));
+    case 'change':
+      return change_(session_(body.token), body);
+    case 'logout':
+      CacheService.getScriptCache().remove(sessionKey_(body.token));
+      return { ok: true };
+    default:
+      return { ok: false, error: 'Ação desconhecida.' };
+  }
+}
+
+function login_(body) {
+  var cie = String(body.cie || '').replace(/\D/g, '').slice(0, 10);
+  var password = String(body.password || '').trim().slice(0, 100);
+  var name = personName_(body.name);
+  var id = lookup_(index_().cie, cie);
+  var props = PropertiesService.getScriptProperties();
+  var key = 'fail_' + id;
+  var fail = null;
+  if (id !== undefined) {
+    // A tentativa é contada antes de conferir a senha: pedidos simultâneos não furam o limite.
+    fail = withLock_(function () {
+      var now = Date.now();
+      var state = JSON.parse(props.getProperty(key) || '{"n":0,"t":0}');
+      if (now - state.t > LOCK_MINUTES * 60000) {
+        state = { n: 0, t: now };
+      }
+      if (state.n >= MAX_FAILS) {
+        return { blocked: true };
+      }
+      state.n++;
+      state.t = now;
+      props.setProperty(key, JSON.stringify(state));
+      if (state.n === MAX_FAILS) {
+        event_('CIE ' + cie + ': ' + MAX_FAILS + ' tentativas de entrar seguidas');
+      }
+      return state;
+    });
+    if (fail.blocked) {
+      throw new Error('Muitas tentativas. Espere ' + LOCK_MINUTES + ' minutos e tente de novo.');
+    }
+  }
+  var entity = id !== undefined ? entity_(id) : null;
+  var usable = !!(entity && entity.hash && entity.salt);
+  // CIE que não existe gasta o mesmo tempo, para não revelar quais existem.
+  var hash = pbkdf2_(password, usable ? entity.salt : 'nenhum', usable ? entity.iterations : 20000);
+  if (!usable || !same_(hash, entity.hash)) {
+    throw new Error('CIE ou senha incorretos.');
+  }
+  props.deleteProperty(key);
+  return open_(entity, name, 'CIE ' + entity.cie);
+}
+
+function google_(body) {
+  var clientId = settings_().client_id;
+  if (!clientId) {
+    throw new Error('Entrada com Google não configurada.');
+  }
+  var response = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo', {
+    method: 'post', payload: { id_token: String(body.credential || '').slice(0, 5000) }, muteHttpExceptions: true
+  });
+  var info = response.getResponseCode() === 200 ? JSON.parse(response.getContentText()) : {};
+  if (info.aud !== clientId || String(info.email_verified) !== 'true' || Number(info.exp) * 1000 < Date.now()
+    || ['accounts.google.com', 'https://accounts.google.com'].indexOf(info.iss) < 0) {
+    throw new Error('Não foi possível confirmar a conta Google.');
+  }
+  var email = String(info.email || '').toLowerCase();
+  var id = lookup_(index_().email, email);
+  if (id === undefined) {
+    throw new Error('O e-mail ' + email + ' não está liberado para nenhuma escola. Peça à URE.');
+  }
+  return open_(entity_(id), clean_(info.name || email, 120), 'Google ' + email);
+}
+
+/** Abre a sessão: só o hash do token fica guardado. */
+function open_(entity, name, via) {
+  var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  var session = { e: entity.id, v: entity.version, name: name, via: via, t: Date.now() };
+  CacheService.getScriptCache().put(sessionKey_(token), JSON.stringify(session), IDLE_SECONDS);
+  withLock_(function () { event_(entity.name + ': ' + name + ' entrou (' + via + ')'); });
+  var data = list_({ entity: entity, name: name, via: via });
+  data.token = token;
+  return data;
+}
+
+/** auto: atualização sozinha da página, que não conta como uso. */
+function session_(token, auto) {
+  var cache = CacheService.getScriptCache();
+  var key = sessionKey_(token);
+  var session = JSON.parse(cache.get(key) || 'null');
+  var entity = session && Date.now() - session.t < SESSION_HOURS * 3600000 ? entity_(session.e) : null;
+  if (!entity || entity.version !== session.v) {
+    cache.remove(key);
+    var error = new Error('Sua sessão terminou. Entre de novo.');
+    error.expired = true;
+    throw error;
+  }
+  if (!auto) {
+    cache.put(key, JSON.stringify(session), IDLE_SECONDS);
+  }
+  return { entity: entity, name: session.name, via: session.via };
+}
+
+function sessionKey_(token) {
+  return 's_' + digest_(String(token || ''));
+}
+
+/** Pedidos ainda não buscados pelo GLPI, junto com os que ele já devolveu. */
+function list_(session) {
+  var entity = session.entity;
+  var known = {};
+  entity.requests.forEach(function (r) { known[r.uuid] = true; });
+  var waiting = outbox_().changes.filter(function (c) { return c.entity === entity.id && !known[c.uuid]; })
+    .map(function (c) {
+      return { uuid: c.uuid, id: c.id, name: c.name, status: c.status, reason: c.reason, by: c.by, state: 'pending', note: '', at: c.at };
+    });
+  return {
+    ok: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
+    statuses: settings_().statuses || [], machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
+  };
+}
+
+function change_(session, body) {
+  var status = String(body.status || '');
+  var reason = clean_(body.reason, 500);
+  var items = Array.isArray(body.items) ? body.items : [];
+  if ((settings_().statuses || []).indexOf(status) < 0) {
+    throw new Error('Escolha um status da lista.');
+  }
+  if (reason.length < 5) {
+    throw new Error('Escreva o motivo (pelo menos 5 letras).');
+  }
+  if (!items.length || items.length > MAX_ITEMS) {
+    throw new Error('Escolha de 1 a ' + MAX_ITEMS + ' máquinas por vez.');
+  }
+  return withLock_(function () {
+    // Relido dentro da trava: o GLPI pode ter atualizado a escola neste meio-tempo.
+    var entity = entity_(session.entity.id);
+    if (!entity || entity.version !== session.entity.version) {
+      var expired = new Error('Sua sessão terminou. Entre de novo.');
+      expired.expired = true;
+      throw expired;
+    }
+    var box = outbox_();
+    var done = [];
+    var problems = [];
+    items.forEach(function (item) {
+      var uuid = String(item && item.uuid || '');
+      var id = Number(item && item.id);
+      var machine = entity.machines.filter(function (m) { return m.id === id; })[0];
+      var has = function (r) { return r.uuid === uuid; };
+      var problem = '';
+      if (!/^[a-f0-9]{32}$/.test(uuid)) {
+        problem = 'Pedido inválido.';
+      } else if (entity.requests.some(has) || box.changes.some(has)) {
+        // Mesmo envio repetido (duplo toque, internet caiu): já está guardado.
+        done.push(uuid);
+        return;
+      } else if (!machine) {
+        problem = 'Esta máquina não é da sua escola.';
+      } else if (machine.locked) {
+        problem = 'Está em transferência.';
+      } else if (machine.base !== String(item.base || '')) {
+        problem = 'Mudou no GLPI. Confira a lista atualizada e peça de novo.';
+      } else if (machine.status === status) {
+        problem = 'Já está com este status.';
+      } else if (entity.requests.concat(box.changes).some(function (r) {
+        return r.id === id && (r.state === 'pending' || r.state === undefined) && (r.entity === undefined || r.entity === entity.id);
+      })) {
+        problem = 'Já tem um pedido aguardando.';
+      } else if (box.changes.length >= MAX_OUTBOX) {
+        problem = 'Muitos pedidos esperando o GLPI. Tente mais tarde.';
+      }
+      if (problem) {
+        problems.push({ id: id, name: machine ? machine.name : '', error: problem });
+        return;
+      }
+      box.changes.push({
+        uuid: uuid, entity: entity.id, id: id, name: machine.name, base: machine.base, status: status, reason: reason,
+        by: session.name, via: session.via, at: new Date().toISOString()
+      });
+      done.push(uuid);
+    });
+    if (done.length) {
+      write_('saida.json', box);
+    }
+    var data = list_({ entity: entity, name: session.name, via: session.via });
+    data.done = done.length;
+    data.problems = problems;
+    return data;
+  });
+}
+
+// ---------------------------------------------------------------- GLPI
+
+function glpi_(body) {
+  if (!secretOk_(body.secret)) {
+    return { ok: false, error: 'Segredo inválido.' };
+  }
+  switch (body.action) {
+    case 'ping':
+      folder_();
+      return { ok: true };
+    case 'pull':
+      return pull_(body.settings);
+    case 'push':
+      return withLock_(function () { return push_(body.entity); });
+    case 'ack':
+      return withLock_(function () { return ack_(body.uuids); });
+    default:
+      return { ok: false, error: 'Ação desconhecida.' };
+  }
+}
+
+function pull_(settings) {
+  var value = JSON.stringify({ statuses: settings && settings.statuses || [], client_id: String(settings && settings.client_id || '') });
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('SETTINGS') !== value) {
+    props.setProperty('SETTINGS', value);
+  }
+  var box = outbox_();
+  return { ok: true, changes: box.changes.slice(0, 100), events: box.events.slice(0, 100), empty: !Object.keys(index_().cie).length };
+}
+
+function push_(entity) {
+  var id = Number(entity && entity.id);
+  if (!entity || !(id >= 0)) {
+    throw new Error('Escola inválida.');
+  }
+  var index = index_();
+  ['cie', 'email'].forEach(function (group) {
+    Object.keys(index[group]).forEach(function (key) {
+      if (index[group][key] === id) {
+        delete index[group][key];
+      }
+    });
+  });
+  if (entity.active) {
+    entity.updated = new Date().toISOString();
+    write_('escola_' + id + '.json', entity);
+    index.cie[String(entity.cie)] = id;
+    (entity.emails || []).forEach(function (email) { index.email[String(email).toLowerCase()] = id; });
+  } else {
+    write_('escola_' + id + '.json', null);
+  }
+  write_('indice.json', index);
+  return { ok: true };
+}
+
+function ack_(uuids) {
+  var done = {};
+  (Array.isArray(uuids) ? uuids : []).forEach(function (uuid) { done[uuid] = true; });
+  var box = outbox_();
+  var keep = function (row) { return !done[row.uuid]; };
+  write_('saida.json', { changes: box.changes.filter(keep), events: box.events.filter(keep) });
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------- dados
+
+function settings_() {
+  return JSON.parse(PropertiesService.getScriptProperties().getProperty('SETTINGS') || '{}');
+}
+
+function index_() {
+  return read_('indice.json') || { cie: {}, email: {} };
+}
+
+function lookup_(group, key) {
+  return Object.prototype.hasOwnProperty.call(group, key) ? group[key] : undefined;
+}
+
+function entity_(id) {
+  var entity = read_('escola_' + Number(id) + '.json');
+  return entity && entity.active ? entity : null;
+}
+
+function outbox_() {
+  return read_('saida.json') || { changes: [], events: [] };
+}
+
+/** Para o log do GLPI. Chamar sempre dentro de withLock_. */
+function event_(text) {
+  var box = outbox_();
+  box.events.push({ uuid: Utilities.getUuid().replace(/-/g, ''), text: clean_(text, 300) });
+  box.events = box.events.slice(-MAX_EVENTS);
+  write_('saida.json', box);
+}
+
+/** O id de cada arquivo fica nas propriedades: procurar por nome no Drive é lento e atrasa a aparecer. */
+function file_(name) {
+  var id = PropertiesService.getScriptProperties().getProperty('file_' + name);
+  if (!id) {
+    return null;
+  }
+  try {
+    var file = DriveApp.getFileById(id);
+    return file.isTrashed() ? null : file;
+  } catch (error) {
+    // Só recria se a pasta estiver acessível: queda do Drive não pode virar fila vazia.
+    if (folder_().getFilesByName(name).hasNext()) {
+      throw error;
+    }
+    return null;
+  }
+}
+
+function read_(name) {
+  var file = file_(name);
+  return file ? JSON.parse(file.getBlob().getDataAsString('UTF-8')) : null;
+}
+
+function write_(name, value) {
+  var content = JSON.stringify(value);
+  var file = file_(name);
+  if (file) {
+    file.setContent(content);
+  } else {
+    file = folder_().createFile(name, content, 'text/plain');
+    PropertiesService.getScriptProperties().setProperty('file_' + name, file.getId());
+  }
+}
+
+function folder_() {
+  var id = PropertiesService.getScriptProperties().getProperty('FOLDER_ID');
+  if (!id) {
+    throw new Error('Rode a função configurar() no editor do Apps Script.');
+  }
+  return DriveApp.getFolderById(id);
+}
+
+function withLock_(callback) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) {
+    throw new Error('A página está ocupada. Tente de novo em instantes.');
+  }
+  try {
+    return callback();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------------------------------------------------------------- apoio
+
+function clean_(value, max) {
+  return String(value === undefined || value === null ? '' : value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+
+function personName_(value) {
+  var name = clean_(value, 120).replace(/\s+/g, ' ');
+  if (name.split(' ').length < 2) {
+    throw new Error('Informe seu nome e sobrenome.');
+  }
+  return name;
+}
+
+function secretOk_(secret) {
+  var expected = PropertiesService.getScriptProperties().getProperty('SECRET');
+  return !!expected && same_(digest_(String(secret || '')), digest_(expected));
+}
+
+function digest_(value) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, value, Utilities.Charset.UTF_8));
+}
+
+function same_(a, b) {
+  a = String(a);
+  b = String(b);
+  var diff = a.length ^ b.length;
+  for (var i = 0; i < a.length && i < b.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function failure_(error) {
+  var known = error instanceof Error && error.message;
+  return { ok: false, error: known ? error.message : 'Algo deu errado. Tente de novo.', expired: !!(error && error.expired) };
+}
+
+function json_(value) {
+  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/** PBKDF2-HMAC-SHA256 (32 bytes, em hexadecimal), igual ao hash_pbkdf2 do PHP. O Apps Script não traz um. */
+function pbkdf2_(password, salt, iterations) {
+  var key = utf8_(password);
+  if (key.length > 64) {
+    key = bytes_(sha256_(iv_(), key, 0));
+  }
+  while (key.length < 64) {
+    key.push(0);
+  }
+  var inner = sha256Block_(iv_(), words_(key.map(function (b) { return b ^ 0x36; })));
+  var outer = sha256Block_(iv_(), words_(key.map(function (b) { return b ^ 0x5c; })));
+  var u = hmacEnd_(outer, sha256_(inner, utf8_(salt).concat([0, 0, 0, 1]), 64));
+  var t = u.slice();
+  for (var i = 1; i < iterations; i++) {
+    u = hmacEnd_(outer, hmacEnd_(inner, u));
+    for (var j = 0; j < 8; j++) {
+      t[j] ^= u[j];
+    }
+  }
+  return bytes_(t).map(function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+}
+
+/** Fecha um hash cujo primeiro bloco já foi processado e que recebe mais 32 bytes. */
+function hmacEnd_(state, words) {
+  return sha256Block_(state, words.concat([0x80000000, 0, 0, 0, 0, 0, 0, 768]));
+}
+
+function iv_() {
+  return [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+}
+
+/** SHA-256 dos bytes a partir de um estado; before = bytes já processados. */
+function sha256_(state, data, before) {
+  var bits = (before + data.length) * 8;
+  var padded = data.concat([0x80]);
+  while (padded.length % 64 !== 56) {
+    padded.push(0);
+  }
+  padded = padded.concat([0, 0, 0, 0, bits >>> 24 & 255, bits >>> 16 & 255, bits >>> 8 & 255, bits & 255]);
+  for (var i = 0; i < padded.length; i += 64) {
+    state = sha256Block_(state, words_(padded.slice(i, i + 64)));
+  }
+  return state;
+}
+
+var K_ = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+  0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+  0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+  0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+  0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+  0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+];
+var W_ = new Int32Array(64);
+
+function sha256Block_(state, words) {
+  var a = state[0], b = state[1], c = state[2], d = state[3], e = state[4], f = state[5], g = state[6], h = state[7];
+  for (var i = 0; i < 64; i++) {
+    if (i < 16) {
+      W_[i] = words[i];
+    } else {
+      var x = W_[i - 15], y = W_[i - 2];
+      W_[i] = W_[i - 16] + W_[i - 7] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ x >>> 3)
+        + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ y >>> 10);
+    }
+    var t1 = h + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + K_[i] + W_[i] | 0;
+    var t2 = ((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c) | 0;
+    h = g; g = f; f = e; e = d + t1 | 0; d = c; c = b; b = a; a = t1 + t2 | 0;
+  }
+  return [state[0] + a | 0, state[1] + b | 0, state[2] + c | 0, state[3] + d | 0,
+    state[4] + e | 0, state[5] + f | 0, state[6] + g | 0, state[7] + h | 0];
+}
+
+function words_(data) {
+  var words = [];
+  for (var i = 0; i < data.length; i += 4) {
+    words.push(data[i] << 24 | data[i + 1] << 16 | data[i + 2] << 8 | data[i + 3]);
+  }
+  return words;
+}
+
+function bytes_(words) {
+  var data = [];
+  words.forEach(function (w) { data.push(w >>> 24 & 255, w >>> 16 & 255, w >>> 8 & 255, w & 255); });
+  return data;
+}
+
+function utf8_(text) {
+  return unescape(encodeURIComponent(text)).split('').map(function (c) { return c.charCodeAt(0); });
+}

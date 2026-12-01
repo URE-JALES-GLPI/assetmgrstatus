@@ -679,7 +679,7 @@ class MaintenanceRecord extends CommonDBTM
 
     // ---- Salva registros ----
 
-    public static function saveRecord(string $itemtype, int $items_id, string $status, string $reason, array $components, array $photos, int $users_id_tech = 0, ?string $expected_return_date = null): bool
+    public static function saveRecord(string $itemtype, int $items_id, string $status, string $reason, array $components, array $photos, int $users_id_tech = 0, ?string $expected_return_date = null, int $states_id = 0): bool
     {
         global $DB, $PLUGIN_ASSETMGRSTATUS_BYPASS_LOCK;
         // Bloqueia alteração se ativo estiver em transferência (exceto quando bypass ativo, ex: finalizar)
@@ -720,7 +720,8 @@ class MaintenanceRecord extends CommonDBTM
             'users_id'           => Session::getLoginUserID(),
             'date_creation'      => $now,
         ]);
-        $state_id = self::GLPI_STATE_MAP[$status] ?? null;
+        // $states_id: estado do GLPI mais específico que o do mapa (ex.: Aguardando peça)
+        $state_id = $states_id > 0 ? $states_id : (self::GLPI_STATE_MAP[$status] ?? null);
         if ($state_id) $DB->update('glpi_assets_assets', ['states_id' => $state_id], ['id' => $items_id]);
         return true;
     }

@@ -1,0 +1,729 @@
+<?php
+
+namespace GlpiPlugin\Assetmgrstatus;
+
+use CommonGLPI;
+use GLPIKey;
+use RuntimeException;
+use Session;
+use Throwable;
+
+if (!defined('GLPI_ROOT')) {
+    die("Sorry. You can't access directly to this file");
+}
+
+/**
+ * Página das escolas (Google Apps Script, ver appscript/README.md).
+ * O GLPI é interno: é sempre ele que chama o script. Envia as máquinas de cada escola, busca os
+ * pedidos e só muda o status depois que alguém da URE aprova, por MaintenanceRecord::saveRecord.
+ */
+class RemoteStatus extends CommonGLPI
+{
+    public const SETTINGS = 'glpi_plugin_assetmgrstatus_remote_settings';
+    public const LOGINS   = 'glpi_plugin_assetmgrstatus_remote_logins';
+    public const REQUESTS = 'glpi_plugin_assetmgrstatus_remote_requests';
+    public const LOGS     = 'glpi_plugin_assetmgrstatus_remote_logs';
+
+    public const ITERATIONS    = 20000;
+    private const PUSH_SECONDS = 300;
+    private const TIME_BUDGET  = 45;
+
+    /** Tipos que a escola enxerga. */
+    public const TYPES = ['Desktop', 'Notebook', 'Celular', 'Tablet', 'Televisao', 'PlataformadeRecarga'];
+
+    /** Status das planilhas oficiais => status do plugin (padrão, editável na tela). */
+    public const STATUS_MAP = [
+        'Disponível'      => MaintenanceRecord::STATUS_ATIVO,
+        'Chamado aberto'  => MaintenanceRecord::STATUS_GARANTIA,
+        'Danificado'      => MaintenanceRecord::STATUS_INATIVO,
+        'Inservível'      => MaintenanceRecord::STATUS_INSERVIVEL,
+        'Em manutenção'   => MaintenanceRecord::STATUS_MANUTENCAO,
+        'Aguardando peça' => MaintenanceRecord::STATUS_MANUTENCAO,
+        'Não localizado'  => MaintenanceRecord::STATUS_INATIVO,
+    ];
+
+    /** Dividem o status do plugin com outro: no GLPI usam o estado de mesmo nome, se existir. */
+    private const OWN_STATE = ['Aguardando peça', 'Não localizado'];
+
+    /** Estado do GLPI (sem acento) => status da planilha. Os demais são Disponível (igual ao Mafasa). */
+    private const STATE_TO_SHEET = [
+        'garantia' => 'Chamado aberto', 'chamado aberto' => 'Chamado aberto',
+        'danificado' => 'Danificado', 'inativo' => 'Danificado', 'com defeito' => 'Danificado',
+        'inservivel' => 'Inservível', 'descartado' => 'Inservível', 'baixado' => 'Inservível',
+        'manutencao' => 'Em manutenção', 'em manutencao' => 'Em manutenção',
+        'aguardando peca' => 'Aguardando peça',
+        'nao localizado' => 'Não localizado', 'extraviado' => 'Não localizado',
+    ];
+
+    public const STATES = [
+        'pending'  => 'Aguardando aprovação',
+        'applied'  => 'Aprovado',
+        'rejected' => 'Recusado',
+        'conflict' => 'Conflito',
+        'invalid'  => 'Não aceito',
+    ];
+
+    /** @var null|callable Troca a conexão nos testes. */
+    public static $transport = null;
+
+    public static function getTypeName($nb = 0): string
+    {
+        return 'Página das escolas';
+    }
+
+    public static function canManage(): bool
+    {
+        return (bool) Session::haveRight('plugin_assetmgrstatus_admin', READ)
+            && (bool) Session::haveRight(MaintenanceRecord::RIGHT_VIEW, UPDATE);
+    }
+
+    // ---- Configuração ----
+
+    public static function settings(): array
+    {
+        global $DB;
+        $row = $DB->request(['FROM' => self::SETTINGS, 'LIMIT' => 1])->current();
+        return is_array($row) ? $row : [];
+    }
+
+    private static function store(array $values): void
+    {
+        global $DB;
+        $row = self::settings();
+        if ($row !== []) {
+            $DB->update(self::SETTINGS, $values, ['id' => (int) $row['id']]);
+        } else {
+            $DB->insert(self::SETTINGS, $values);
+        }
+    }
+
+    private static function secret(): string
+    {
+        $encrypted = (string) (self::settings()['secret_encrypted'] ?? '');
+        return $encrypted === '' ? '' : (string) (new GLPIKey())->decrypt($encrypted);
+    }
+
+    public static function configured(): bool
+    {
+        return (string) (self::settings()['url'] ?? '') !== '' && self::secret() !== '';
+    }
+
+    public static function validUrl(string $url): bool
+    {
+        return preg_match('~^https://script\.google\.com/(a/macros/[A-Za-z0-9.-]+/|macros/)s/[A-Za-z0-9_-]+/exec$~D', $url) === 1;
+    }
+
+    /** Segredo em branco mantém o atual; URL em branco desliga a integração. */
+    public static function saveSettings(string $url, string $secret, string $clientId, array $map): void
+    {
+        $url      = trim($url);
+        $secret   = trim($secret);
+        $clientId = trim($clientId);
+        if ($url !== '' && !self::validUrl($url)) {
+            throw new RuntimeException('Use a URL do App da Web, que começa com https://script.google.com e termina em /exec.');
+        }
+        if ($clientId !== '' && !preg_match('~^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$~D', $clientId)) {
+            throw new RuntimeException('O ID do cliente do Google termina em .apps.googleusercontent.com.');
+        }
+        $clean = [];
+        $saved = self::statusMap();
+        foreach (array_keys(self::STATUS_MAP) as $sheet) {
+            $to = (string) ($map[$sheet] ?? $saved[$sheet]);
+            if (!isset(MaintenanceRecord::getStatusOptions()[$to])) {
+                throw new RuntimeException('Status inválido para ' . $sheet . '.');
+            }
+            $clean[$sheet] = $to;
+        }
+        $changed = $url !== (string) (self::settings()['url'] ?? '') || $secret !== '';
+        $values  = ['url' => $url, 'client_id' => $clientId, 'status_map' => json_encode($clean, JSON_UNESCAPED_UNICODE)];
+        if ($secret !== '') {
+            $values['secret_encrypted'] = (new GLPIKey())->encrypt($secret);
+        }
+        self::store($values);
+        if ($changed) {
+            self::resetPush();
+        }
+        self::log('config', 'Configuração da página das escolas alterada');
+    }
+
+    /** A próxima sincronização manda todas as escolas de novo. */
+    private static function resetPush(): void
+    {
+        global $DB;
+        $DB->update(self::LOGINS, ['pushed_sha' => ''], ['id' => ['>', 0]]);
+    }
+
+    /** @return array<string, string> Status da planilha => status do plugin. */
+    public static function statusMap(): array
+    {
+        $saved = json_decode((string) (self::settings()['status_map'] ?? ''), true);
+        $map   = self::STATUS_MAP;
+        foreach (is_array($saved) ? $saved : [] as $sheet => $to) {
+            if (isset($map[$sheet], MaintenanceRecord::getStatusOptions()[$to])) {
+                $map[$sheet] = $to;
+            }
+        }
+        return $map;
+    }
+
+    // ---- Logins das escolas ----
+
+    /** @return array<int, array<string, mixed>> Entidade => login (id 0 quando ainda não existe). */
+    public static function logins(): array
+    {
+        global $DB;
+        $rows = [];
+        foreach ($DB->request(['SELECT' => ['id', 'name'], 'FROM' => 'glpi_entities', 'ORDER' => ['name ASC']]) as $entity) {
+            $rows[(int) $entity['id']] = [
+                'entity_name' => (string) $entity['name'], 'cie' => '', 'emails' => '', 'hash' => '',
+                'is_active' => 0, 'date_push' => null, 'id' => 0,
+            ];
+        }
+        foreach ($DB->request(['FROM' => self::LOGINS]) as $login) {
+            $id = (int) $login['entities_id'];
+            if (isset($rows[$id])) {
+                $rows[$id] = $login + $rows[$id];
+            }
+        }
+        return $rows;
+    }
+
+    /** CIE já conhecido pelo Mafasa, para não digitar escola por escola. */
+    public static function suggestCie(string $entityName): string
+    {
+        return class_exists('\GlpiPlugin\Mafasa\InventorySheet')
+            ? (string) \GlpiPlugin\Mafasa\InventorySheet::cieFor($entityName) : '';
+    }
+
+    /** @return string[] */
+    public static function parseEmails(string $text): array
+    {
+        $emails = [];
+        foreach (preg_split('/[\s,;]+/', mb_strtolower($text), -1, PREG_SPLIT_NO_EMPTY) ?: [] as $email) {
+            if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+                throw new RuntimeException('E-mail inválido: ' . $email);
+            }
+            $emails[$email] = $email;
+        }
+        return array_values($emails);
+    }
+
+    public static function newPassword(): string
+    {
+        $alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+        $password = '';
+        for ($i = 0; $i < 12; $i++) {
+            $password .= ($i > 0 && $i % 4 === 0 ? '-' : '') . $alphabet[random_int(0, strlen($alphabet) - 1)];
+        }
+        return $password;
+    }
+
+    /**
+     * Salva o login da escola. $password: null mantém, '' gera uma nova.
+     * @return string|null A senha definida. Só existe aqui: o banco guarda apenas hash e sal.
+     */
+    public static function saveLogin(int $entityId, string $cie, string $emails, bool $active, ?string $password = null): ?string
+    {
+        global $DB;
+        $logins = self::logins();
+        if (!isset($logins[$entityId])) {
+            throw new RuntimeException('Escola não encontrada.');
+        }
+        $old  = $logins[$entityId];
+        $name = (string) $old['entity_name'];
+        $cie  = trim($cie);
+        $list = self::parseEmails($emails);
+        if (!preg_match('/^[0-9]{3,10}$/D', $cie)) {
+            throw new RuntimeException($name . ': informe o CIE só com números.');
+        }
+        foreach ($logins as $id => $other) {
+            if ($id === $entityId) {
+                continue;
+            }
+            if ((string) $other['cie'] === $cie) {
+                throw new RuntimeException('O CIE ' . $cie . ' já é da escola ' . $other['entity_name'] . '.');
+            }
+            $same = array_intersect($list, self::parseEmails((string) $other['emails']));
+            if ($same !== []) {
+                throw new RuntimeException('O e-mail ' . reset($same) . ' já é da escola ' . $other['entity_name'] . '.');
+            }
+        }
+        $values = ['cie' => $cie, 'emails' => implode("\n", $list), 'is_active' => $active ? 1 : 0, 'date_mod' => date('Y-m-d H:i:s')];
+        if ($password !== null) {
+            $password = $password === '' ? self::newPassword() : $password;
+            if (mb_strlen($password) < 10 || mb_strlen($password) > 100) {
+                throw new RuntimeException('A senha precisa ter de 10 a 100 caracteres.');
+            }
+            $values['salt'] = bin2hex(random_bytes(16));
+            $values['hash'] = self::hash($password, $values['salt']);
+        }
+        // Mudou o acesso: derruba as sessões abertas dessa escola.
+        if ($password !== null || $cie !== (string) $old['cie'] || (int) $old['is_active'] !== $values['is_active']
+            || $values['emails'] !== (string) $old['emails']) {
+            $values['version'] = bin2hex(random_bytes(8));
+        }
+        if ((int) $old['id'] > 0) {
+            $DB->update(self::LOGINS, $values, ['entities_id' => $entityId]);
+        } else {
+            $DB->insert(self::LOGINS, $values + ['entities_id' => $entityId]);
+        }
+        self::log('login', $name . ': ' . ($password !== null ? 'senha definida' : 'login alterado') . ($active ? '' : ' (desativado)'));
+        return $password;
+    }
+
+    public static function hash(string $password, string $salt): string
+    {
+        return hash_pbkdf2('sha256', $password, $salt, self::ITERATIONS, 64);
+    }
+
+    // ---- Máquinas ----
+
+    public static function plain(string $value): string
+    {
+        $text = mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $value)));
+        return strtr($text, ['á' => 'a', 'à' => 'a', 'â' => 'a', 'ã' => 'a', 'é' => 'e', 'ê' => 'e', 'í' => 'i',
+            'ó' => 'o', 'ô' => 'o', 'õ' => 'o', 'ú' => 'u', 'ü' => 'u', 'ç' => 'c']);
+    }
+
+    public static function sheetStatus(string $state): string
+    {
+        return self::STATE_TO_SHEET[self::plain($state)] ?? 'Disponível';
+    }
+
+    private static function itemtype(string $type): string
+    {
+        return 'Glpi\\CustomAsset\\' . $type . (in_array($type, ['Desktop', 'Notebook', 'Celular', 'Tablet'], true) ? 'Asset' : '');
+    }
+
+    private static function names(string $table): array
+    {
+        global $DB;
+        $names = [];
+        foreach ($DB->request(['SELECT' => ['id', 'name'], 'FROM' => $table]) as $row) {
+            $names[(int) $row['id']] = (string) $row['name'];
+        }
+        return $names;
+    }
+
+    /** Muda sempre que a máquina muda no GLPI: é assim que se percebe o conflito. */
+    private static function fingerprint(array $asset, ?array $record): string
+    {
+        return substr(hash('sha256', implode('|', [
+            $asset['id'], $asset['entities_id'], $asset['states_id'], $record['am_status'] ?? '',
+            $record['date_mod'] ?? '', $record['transfer_status'] ?? '',
+        ])), 0, 24);
+    }
+
+    /**
+     * Máquinas das escolas, lidas agora do banco.
+     * @return array<int, array<string, mixed>>
+     */
+    private static function machines(array $where): array
+    {
+        global $DB;
+        $types = [];
+        foreach ($DB->request(['SELECT' => ['id', 'system_name'], 'FROM' => 'glpi_assets_assetdefinitions', 'WHERE' => ['system_name' => self::TYPES]]) as $row) {
+            $types[(int) $row['id']] = (string) $row['system_name'];
+        }
+        if ($types === []) {
+            return [];
+        }
+        $assets = [];
+        foreach ($DB->request([
+            'SELECT' => ['id', 'name', 'serial', 'otherserial', 'states_id', 'entities_id', 'manufacturers_id', 'assets_assetdefinitions_id'],
+            'FROM'   => 'glpi_assets_assets',
+            'WHERE'  => ['assets_assetdefinitions_id' => array_keys($types), 'is_deleted' => 0, 'is_template' => 0] + $where,
+            'ORDER'  => ['name ASC', 'id ASC'],
+        ]) as $row) {
+            $assets[(int) $row['id']] = $row;
+        }
+        if ($assets === []) {
+            return [];
+        }
+        $records = [];
+        foreach ($DB->request(['FROM' => 'glpi_plugin_assetmgrstatus_records', 'WHERE' => ['items_id' => array_keys($assets)]]) as $row) {
+            $records[$row['itemtype'] . '#' . $row['items_id']] = $row;
+        }
+        $states = self::names('glpi_states');
+        $makers = self::names('glpi_manufacturers');
+        $labels = MaintenanceRecord::getAssetTypes();
+        $result = [];
+        foreach ($assets as $id => $asset) {
+            $type     = $types[(int) $asset['assets_assetdefinitions_id']];
+            $itemtype = self::itemtype($type);
+            $record   = $records[$itemtype . '#' . $id] ?? null;
+            $result[$id] = [
+                'id' => $id, 'entities_id' => (int) $asset['entities_id'], 'itemtype' => $itemtype,
+                'name' => (string) $asset['name'], 'serial' => (string) $asset['serial'],
+                'control' => (string) $asset['otherserial'], 'type' => $labels[$type]['label'],
+                'maker' => $makers[(int) $asset['manufacturers_id']] ?? '',
+                'status' => self::sheetStatus($states[(int) $asset['states_id']] ?? ''),
+                'locked' => ($record['transfer_status'] ?? '') === 'transferido',
+                'base' => self::fingerprint($asset, $record), 'record' => $record,
+            ];
+        }
+        return $result;
+    }
+
+    private static function machine(int $id): ?array
+    {
+        return self::machines(['id' => $id])[$id] ?? null;
+    }
+
+    // ---- Pedidos ----
+
+    private static function text($value, int $max): string
+    {
+        $text = (string) preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', is_scalar($value) ? (string) $value : '');
+        return mb_substr(trim($text), 0, $max);
+    }
+
+    /** Motivo para o pedido não valer, ou null se a máquina continua como a escola viu. */
+    private static function problem(?array $machine, int $entityId, string $base): ?array
+    {
+        if ($machine === null || $machine['entities_id'] !== $entityId) {
+            return ['invalid', 'A máquina não pertence a esta escola.'];
+        }
+        if ($machine['locked']) {
+            return ['invalid', 'A máquina está em transferência.'];
+        }
+        if (!hash_equals($machine['base'], $base)) {
+            return ['conflict', 'A máquina foi alterada no GLPI depois que a escola abriu a lista.'];
+        }
+        return null;
+    }
+
+    private static function exists(string $table, string $uuid): bool
+    {
+        global $DB;
+        return $DB->request(['SELECT' => ['id'], 'FROM' => $table, 'WHERE' => ['uuid' => $uuid], 'LIMIT' => 1])->count() > 0;
+    }
+
+    /** Guarda um pedido vindo da página. Receber o mesmo de novo não faz nada. */
+    public static function ingest(array $change): bool
+    {
+        global $DB;
+        $uuid = is_string($change['uuid'] ?? null) ? $change['uuid'] : '';
+        if (!preg_match('/^[a-f0-9]{32}$/D', $uuid) || self::exists(self::REQUESTS, $uuid)) {
+            return false;
+        }
+        $entityId = (int) ($change['entity'] ?? -1);
+        $itemId   = (int) ($change['id'] ?? 0);
+        $sheet    = self::text($change['status'] ?? '', 50);
+        $reason   = self::text($change['reason'] ?? '', 500);
+        $machine  = self::machine($itemId);
+        $login    = $DB->request(['FROM' => self::LOGINS, 'WHERE' => ['entities_id' => $entityId], 'LIMIT' => 1])->current();
+        if (!is_array($login) || (int) $login['is_active'] !== 1) {
+            $problem = ['invalid', 'O login desta escola está desativado.'];
+        } elseif (!isset(self::STATUS_MAP[$sheet])) {
+            $problem = ['invalid', 'Status não permitido.'];
+        } elseif (mb_strlen($reason) < 5) {
+            $problem = ['invalid', 'Pedido sem motivo.'];
+        } else {
+            $problem = self::problem($machine, $entityId, self::text($change['base'] ?? '', 24));
+        }
+        if ($problem === null && $DB->request([
+            'FROM' => self::REQUESTS, 'WHERE' => ['items_id' => $itemId, 'state' => 'pending'], 'LIMIT' => 1,
+        ])->count() > 0) {
+            $problem = ['invalid', 'Já existe um pedido aguardando para esta máquina.'];
+        }
+        // Máquina de outra escola: não guarda nome nem status, que voltariam para quem pediu.
+        $own = $machine !== null && $machine['entities_id'] === $entityId ? $machine : null;
+        $at  = strtotime(self::text($change['at'] ?? '', 40));
+        try {
+            $DB->insert(self::REQUESTS, [
+                'uuid' => $uuid, 'entities_id' => max(0, $entityId), 'itemtype' => $own['itemtype'] ?? '', 'items_id' => max(0, $itemId),
+                'item_name' => mb_substr($own['name'] ?? '', 0, 255), 'base' => $own['base'] ?? '',
+                'status_from' => $own['status'] ?? '', 'status_to' => isset(self::STATUS_MAP[$sheet]) ? $sheet : '',
+                'reason' => $reason, 'requester' => self::text($change['by'] ?? '', 255), 'via' => self::text($change['via'] ?? '', 255),
+                'state' => $problem[0] ?? 'pending', 'note' => $problem[1] ?? '', 'users_id' => 0,
+                'date_request' => date('Y-m-d H:i:s', $at !== false && $at <= time() + 300 ? $at : time()),
+                'date_creation' => date('Y-m-d H:i:s'),
+            ]);
+        } catch (Throwable $e) {
+            // Duas sincronizações ao mesmo tempo: a outra já guardou.
+            if (self::exists(self::REQUESTS, $uuid)) {
+                return false;
+            }
+            throw $e;
+        }
+        return true;
+    }
+
+    /** Aprova e aplica pelas regras do plugin, ou recusa. Devolve o estado final do pedido. */
+    public static function decide(int $id, bool $approve, string $note = ''): string
+    {
+        global $DB;
+        if (!self::canManage()) {
+            throw new RuntimeException('Sem permissão para decidir pedidos das escolas.');
+        }
+        $request = $DB->request(['FROM' => self::REQUESTS, 'WHERE' => ['id' => $id], 'LIMIT' => 1])->current();
+        if (!is_array($request)) {
+            throw new RuntimeException('Pedido não encontrado.');
+        }
+        $state = $approve ? 'applied' : 'rejected';
+        $DB->beginTransaction();
+        try {
+            // Só quem tirar o pedido de "pending" continua: duplo clique não aplica duas vezes.
+            $DB->update(self::REQUESTS, [
+                'state' => $state, 'note' => self::text($note, 500),
+                'users_id' => (int) Session::getLoginUserID(), 'date_decision' => date('Y-m-d H:i:s'),
+            ], ['id' => $id, 'state' => 'pending']);
+            $affected = method_exists($DB, 'getAffectedRows') ? $DB->getAffectedRows() : $DB->affectedRows();
+            if ((int) $affected !== 1) {
+                throw new RuntimeException('Este pedido já foi decidido.');
+            }
+            if ($approve) {
+                $machine = self::machine((int) $request['items_id']);
+                $problem = self::problem($machine, (int) $request['entities_id'], (string) $request['base']);
+                if ($problem === null && !self::apply($request, $machine, $note)) {
+                    $problem = ['invalid', 'O plugin não aceitou a mudança (máquina em transferência).'];
+                }
+                if ($problem !== null) {
+                    $state = $problem[0];
+                    $DB->update(self::REQUESTS, ['state' => $state, 'note' => $problem[1]], ['id' => $id]);
+                }
+            }
+            $DB->commit();
+            return $state;
+        } catch (Throwable $e) {
+            $DB->rollBack();
+            throw $e;
+        }
+    }
+
+    private static function apply(array $request, array $machine, string $note): bool
+    {
+        $record = $machine['record'];
+        $sheet  = (string) $request['status_to'];
+        $status = self::statusMap()[$sheet] ?? null;
+        if ($status === null) {
+            return false;
+        }
+        $components = json_decode((string) ($record['components'] ?? ''), true);
+        $reason = $request['reason'] . "\n\nPedido da escola #" . $request['id'] . ' (' . $sheet . '), por ' . $request['requester']
+            . ' · ' . $request['via'] . ', em ' . date('d/m/Y H:i', strtotime((string) $request['date_request']))
+            . (trim($note) !== '' ? '. Observação da URE: ' . self::text($note, 500) : '');
+        $stateId = 0;
+        if (in_array($sheet, self::OWN_STATE, true)) {
+            foreach (self::names('glpi_states') as $id => $name) {
+                if (self::plain($name) === self::plain($sheet)) {
+                    $stateId = $id;
+                    break;
+                }
+            }
+        }
+        return MaintenanceRecord::saveRecord(
+            (string) $machine['itemtype'],
+            (int) $machine['id'],
+            $status,
+            $reason,
+            is_array($components) ? $components : [],
+            [],
+            (int) ($record['users_id_tech'] ?? 0),
+            $status === MaintenanceRecord::STATUS_MANUTENCAO ? ($record['expected_return_date'] ?? null) : null,
+            $stateId
+        );
+    }
+
+    public static function pendingCount(): int
+    {
+        try {
+            return (int) countElementsInTable(self::REQUESTS, ['state' => 'pending']);
+        } catch (Throwable $e) {
+            return 0;
+        }
+    }
+
+    // ---- Conversa com o Apps Script ----
+
+    public static function call(string $action, array $payload = []): array
+    {
+        if (!self::configured()) {
+            throw new RuntimeException('Configure a URL e o segredo do Apps Script.');
+        }
+        $body = ['secret' => self::secret(), 'action' => $action] + $payload;
+        if (self::$transport !== null) {
+            $data = (self::$transport)($body);
+        } else {
+            $handle = curl_init((string) self::settings()['url']);
+            curl_setopt_array($handle, [
+                CURLOPT_POST           => true,
+                CURLOPT_POSTFIELDS     => json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE),
+                CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
+                // O Apps Script responde com um redirecionamento para o resultado.
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_MAXREDIRS      => 5,
+                CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+                CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_TIMEOUT        => 60,
+            ]);
+            $response = curl_exec($handle);
+            if ($response === false) {
+                throw new RuntimeException('Conexão com o Apps Script falhou: ' . curl_error($handle));
+            }
+            $data = json_decode((string) $response, true);
+        }
+        if (!is_array($data)) {
+            throw new RuntimeException('O Apps Script não respondeu como esperado. Confira a URL e se ele foi publicado para "qualquer pessoa".');
+        }
+        if (empty($data['ok'])) {
+            throw new RuntimeException('Apps Script: ' . mb_substr((string) ($data['error'] ?? 'erro desconhecido'), 0, 200));
+        }
+        return $data;
+    }
+
+    /** O que a página mostra e usa para o login de uma escola. */
+    private static function snapshot(array $login, array $machines): array
+    {
+        global $DB;
+        $list = [];
+        foreach ($machines as $m) {
+            $list[] = ['id' => $m['id'], 'name' => $m['name'], 'serial' => $m['serial'], 'control' => $m['control'],
+                'type' => $m['type'], 'maker' => $m['maker'], 'status' => $m['status'], 'locked' => $m['locked'], 'base' => $m['base']];
+        }
+        $requests = [];
+        // Os pendentes vão sempre, mesmo os antigos: é o que impede pedido repetido na página.
+        foreach ([['pending', 1000], [['applied', 'rejected', 'conflict', 'invalid'], 80]] as [$state, $limit]) {
+            foreach ($DB->request([
+                'FROM' => self::REQUESTS, 'WHERE' => ['entities_id' => (int) $login['entities_id'], 'state' => $state],
+                'ORDER' => ['id DESC'], 'LIMIT' => $limit,
+            ]) as $r) {
+                $requests[] = ['uuid' => (string) $r['uuid'], 'id' => (int) $r['items_id'], 'name' => (string) $r['item_name'],
+                    'status' => (string) $r['status_to'], 'reason' => (string) $r['reason'], 'by' => (string) $r['requester'],
+                    'state' => (string) $r['state'], 'note' => (string) $r['note'], 'at' => (string) $r['date_request']];
+            }
+        }
+        return [
+            'id' => (int) $login['entities_id'], 'name' => (string) $login['entity_name'], 'cie' => (string) $login['cie'],
+            'active' => true, 'salt' => (string) $login['salt'], 'hash' => (string) $login['hash'],
+            'iterations' => self::ITERATIONS, 'version' => (string) $login['version'],
+            'emails' => self::parseEmails((string) $login['emails']), 'machines' => $list, 'requests' => $requests,
+        ];
+    }
+
+    /** Busca pedidos e atualiza a página. Confirma o recebimento só depois de tudo guardado. */
+    public static function sync(bool $force = false): array
+    {
+        global $DB;
+        $result = ['received' => 0, 'pushed' => 0];
+        if (!self::configured()) {
+            return $result;
+        }
+        if (!$DB->getLock('assetmgrstatus_remote')) {
+            throw new RuntimeException('Já existe uma sincronização em andamento.');
+        }
+        try {
+            $start = time();
+            $pull  = self::call('pull', ['settings' => [
+                'statuses' => array_keys(self::STATUS_MAP), 'client_id' => (string) (self::settings()['client_id'] ?? ''),
+            ]]);
+            $ack = [];
+            foreach ((array) ($pull['changes'] ?? []) as $change) {
+                if (is_array($change)) {
+                    $result['received'] += self::ingest($change) ? 1 : 0;
+                    $ack[] = (string) ($change['uuid'] ?? '');
+                }
+            }
+            foreach ((array) ($pull['events'] ?? []) as $event) {
+                $uuid = is_array($event) && is_string($event['uuid'] ?? null) ? $event['uuid'] : '';
+                if (preg_match('/^[a-f0-9]{32}$/D', $uuid)) {
+                    if (!self::exists(self::LOGS, $uuid)) {
+                        self::log('page', self::text($event['text'] ?? '', 500), $uuid);
+                    }
+                    $ack[] = $uuid;
+                }
+            }
+            $last = strtotime((string) (self::settings()['date_push'] ?? ''));
+            if ($force || $ack !== [] || !empty($pull['empty']) || $last === false || time() - $last >= self::PUSH_SECONDS) {
+                if (!empty($pull['empty'])) {
+                    // Script novo ou dados apagados no Drive: manda tudo de novo.
+                    self::resetPush();
+                }
+                $result['pushed'] = self::push($start, $complete);
+                self::store(['date_push' => $complete ? date('Y-m-d H:i:s') : null]);
+            }
+            if ($ack !== []) {
+                self::call('ack', ['uuids' => $ack]);
+            }
+            self::store(['date_sync' => date('Y-m-d H:i:s'), 'last_error' => '']);
+        } catch (Throwable $e) {
+            $error = mb_substr($e->getMessage(), 0, 500);
+            if ($error !== (string) (self::settings()['last_error'] ?? '')) {
+                self::log('error', $error);
+            }
+            self::store(['last_error' => $error]);
+            throw $e;
+        } finally {
+            $DB->releaseLock('assetmgrstatus_remote');
+        }
+        if ($result['received'] > 0 || $force) {
+            self::log('sync', $result['received'] . ' pedido(s) recebido(s), ' . $result['pushed'] . ' escola(s) atualizada(s)');
+        }
+        return $result;
+    }
+
+    /** Manda só as escolas que mudaram desde o último envio. */
+    private static function push(int $start, ?bool &$complete): int
+    {
+        global $DB;
+        $complete = true;
+        $pushed   = 0;
+        $byEntity = [];
+        foreach (self::machines([]) as $m) {
+            $byEntity[$m['entities_id']][] = $m;
+        }
+        foreach (self::logins() as $entityId => $login) {
+            if ((int) $login['id'] === 0) {
+                continue;
+            }
+            $snapshot = (int) $login['is_active'] === 1
+                ? self::snapshot($login, $byEntity[$entityId] ?? []) : ['id' => $entityId, 'active' => false];
+            $sha = hash('sha256', (string) json_encode($snapshot, JSON_INVALID_UTF8_SUBSTITUTE));
+            if ($sha === (string) $login['pushed_sha']) {
+                continue;
+            }
+            if (time() - $start > self::TIME_BUDGET) {
+                $complete = false;
+                break;
+            }
+            self::call('push', ['entity' => $snapshot]);
+            $DB->update(self::LOGINS, ['pushed_sha' => $sha, 'date_push' => date('Y-m-d H:i:s')], ['entities_id' => $entityId]);
+            $pushed++;
+        }
+        return $pushed;
+    }
+
+    public static function log(string $type, string $message, ?string $uuid = null): void
+    {
+        global $DB;
+        $DB->insert(self::LOGS, [
+            'uuid' => $uuid, 'type' => $type, 'message' => mb_substr($message, 0, 500),
+            'users_id' => (int) Session::getLoginUserID(), 'date_creation' => date('Y-m-d H:i:s'),
+        ]);
+    }
+
+    public static function cronInfo($name): array
+    {
+        return ['description' => 'Página das escolas: buscar pedidos de status e atualizar as máquinas'];
+    }
+
+    public static function cronSyncRemote($task = null): int
+    {
+        try {
+            $result = self::sync();
+        } catch (Throwable $e) {
+            if ($task !== null) {
+                $task->log('Página das escolas: ' . $e->getMessage());
+            }
+            return 0;
+        }
+        $total = $result['received'] + $result['pushed'];
+        if ($task !== null && $total > 0) {
+            $task->addVolume($total);
+        }
+        return $total > 0 ? 1 : 0;
+    }
+}

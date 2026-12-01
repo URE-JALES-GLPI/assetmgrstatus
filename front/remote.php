@@ -1,0 +1,312 @@
+<?php
+
+include('../../../inc/includes.php');
+
+use GlpiPlugin\Assetmgrstatus\MaintenanceRecord;
+use GlpiPlugin\Assetmgrstatus\RemoteStatus;
+
+Session::checkLoginUser();
+if (!RemoteStatus::canManage()) {
+    Session::addMessageAfterRedirect('Sem permissão para a página das escolas.', false, ERROR);
+    Html::redirect($CFG_GLPI['root_doc'] . '/front/central.php');
+    exit;
+}
+
+global $CFG_GLPI, $DB;
+
+$base  = $CFG_GLPI['root_doc'] . '/plugins/assetmgrstatus/front/remote.php';
+$tabs  = ['requests' => ['Pedidos', 'ti-inbox'], 'logins' => ['Logins', 'ti-key'], 'config' => ['Configuração', 'ti-settings'], 'log' => ['Log', 'ti-list-details']];
+$tab   = isset($tabs[$_GET['tab'] ?? '']) ? $_GET['tab'] : 'requests';
+$h     = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+$date  = static fn ($value): string => $value ? date('d/m/Y H:i', strtotime((string) $value)) : '—';
+$flash = static function (string $text, int $type = INFO) use ($h): void {
+    Session::addMessageAfterRedirect($h($text), false, $type);
+};
+$passwords = []; // Mostradas uma única vez, na resposta do próprio envio.
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+    ams_check_csrf($_POST);
+    $action = (string) ($_POST['action'] ?? '');
+    try {
+        if ($action === 'decide') {
+            $approve = ($_POST['decision'] ?? '') === 'approve';
+            $note    = trim((string) ($_POST['note'] ?? ''));
+            $ids     = array_slice(array_values(array_unique(array_filter(array_map('intval', (array) ($_POST['ids'] ?? []))))), 0, 200);
+            if ($ids === []) {
+                throw new RuntimeException('Selecione pelo menos um pedido.');
+            }
+            if (!$approve && $note === '') {
+                throw new RuntimeException('Escreva o motivo da recusa: a escola vai ver.');
+            }
+            $count = ['applied' => 0, 'rejected' => 0, 'conflict' => 0, 'invalid' => 0];
+            foreach ($ids as $id) {
+                try {
+                    $count[RemoteStatus::decide($id, $approve, $note)]++;
+                } catch (Throwable $e) {
+                    $flash('Pedido #' . $id . ': ' . $e->getMessage(), WARNING);
+                }
+            }
+            if ($count['applied'] + $count['rejected'] > 0) {
+                $flash($approve ? $count['applied'] . ' pedido(s) aprovado(s) e aplicado(s).' : $count['rejected'] . ' pedido(s) recusado(s).');
+            }
+            if ($count['conflict'] + $count['invalid'] > 0) {
+                $flash(($count['conflict'] + $count['invalid']) . ' pedido(s) não aplicado(s): a máquina mudou no GLPI ou está em transferência.', WARNING);
+            }
+            $tab = 'requests';
+        } elseif ($action === 'sync') {
+            $r = RemoteStatus::sync(true);
+            $flash($r['received'] . ' pedido(s) recebido(s), ' . $r['pushed'] . ' escola(s) atualizada(s) na página.');
+        } elseif ($action === 'test') {
+            RemoteStatus::call('ping');
+            $flash('Conexão com o Apps Script funcionando.');
+            $tab = 'config';
+        } elseif ($action === 'config') {
+            $tab = 'config';
+            RemoteStatus::saveSettings((string) ($_POST['url'] ?? ''), (string) ($_POST['secret'] ?? ''),
+                (string) ($_POST['client_id'] ?? ''), (array) ($_POST['map'] ?? []));
+            $flash('Configuração salva.');
+        } elseif ($action === 'login') {
+            $tab      = 'logins';
+            $entity   = (int) ($_POST['entities_id'] ?? -1);
+            $mode     = (string) ($_POST['password_mode'] ?? 'keep');
+            $password = $mode === 'new' ? '' : ($mode === 'type' ? (string) ($_POST['password'] ?? '') : null);
+            if ($mode === 'type' && $password === '') {
+                throw new RuntimeException('Digite a senha ou escolha gerar uma nova.');
+            }
+            $result = RemoteStatus::saveLogin($entity, (string) ($_POST['cie'] ?? ''), (string) ($_POST['emails'] ?? ''), !empty($_POST['is_active']), $password);
+            if ($result !== null && $mode === 'new') {
+                $passwords[$entity] = $result;
+            }
+            $flash('Login salvo. A página recebe na próxima sincronização.');
+        } elseif ($action === 'create_all') {
+            $tab = 'logins';
+            foreach (RemoteStatus::logins() as $entity => $login) {
+                $cie = (string) $login['cie'] !== '' ? (string) $login['cie'] : RemoteStatus::suggestCie((string) $login['entity_name']);
+                if ((int) $login['id'] > 0 || $cie === '') {
+                    continue;
+                }
+                try {
+                    $passwords[$entity] = RemoteStatus::saveLogin($entity, $cie, '', true, '');
+                } catch (Throwable $e) {
+                    $flash($e->getMessage(), WARNING);
+                }
+            }
+            $flash(count($passwords) . ' login(s) criado(s).' . ($passwords !== [] ? ' Copie as senhas agora: elas não aparecem de novo.' : ''));
+        } elseif ($action === 'import_emails') {
+            $tab   = 'logins';
+            $count = 0;
+            if (!$DB->tableExists('glpi_plugin_tralla_entity_contacts')) {
+                throw new RuntimeException('Os contatos do Tralla não estão disponíveis.');
+            }
+            $emails = [];
+            foreach ($DB->request(['FROM' => 'glpi_plugin_tralla_entity_contacts', 'WHERE' => ['type' => 'email']]) as $row) {
+                $emails[(int) $row['entities_id']][] = (string) $row['value'];
+            }
+            foreach (RemoteStatus::logins() as $entity => $login) {
+                $old = RemoteStatus::parseEmails((string) $login['emails']);
+                $all = array_unique(array_merge($old, array_map('mb_strtolower', $emails[$entity] ?? [])));
+                if ((int) $login['id'] > 0 && count($all) > count($old)) {
+                    try {
+                        RemoteStatus::saveLogin($entity, (string) $login['cie'], implode("\n", $all), (int) $login['is_active'] === 1);
+                        $count++;
+                    } catch (Throwable $e) {
+                        $flash($e->getMessage(), WARNING);
+                    }
+                }
+            }
+            $flash($count . ' escola(s) com e-mails trazidos dos contatos do Tralla.');
+        } else {
+            throw new RuntimeException('Ação desconhecida.');
+        }
+    } catch (Throwable $e) {
+        $flash($e->getMessage(), ERROR);
+    }
+    if ($passwords === []) {
+        Html::redirect($base . '?tab=' . $tab);
+        exit;
+    }
+    header('Cache-Control: no-store');
+}
+
+Html::header('Pedidos das escolas', $_SERVER['PHP_SELF'], 'tools', 'assetmgrstatus', 'remote');
+
+$settings = RemoteStatus::settings();
+$logins   = RemoteStatus::logins();
+$pending  = RemoteStatus::pendingCount();
+$form     = static function (string $action, string $class = '', string $extra = '') use ($base, $h): string {
+    return '<form method="post" action="' . $h($base) . '" class="' . $class . '" ' . $extra . '><input type="hidden" name="action" value="' . $h($action)
+        . '"><input type="hidden" name="_glpi_csrf_token" value="' . $h(ams_csrf_token()) . '">';
+};
+?>
+<style>
+.amr{--amr-line:rgba(128,140,155,.28);--amr-muted:#6b778c;max-width:1200px;margin:0 auto;padding:16px}
+.amr h2{font-size:1.25rem;margin:0}.amr h3{font-size:1rem;margin:0 0 4px}
+.amr-head{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
+.amr-tabs{display:flex;gap:4px;border-bottom:1px solid var(--amr-line);margin-bottom:16px;overflow-x:auto}
+.amr-tabs a{padding:8px 16px;color:inherit;text-decoration:none;border-bottom:3px solid transparent;white-space:nowrap}
+.amr-tabs a.on{border-color:#0079bf;font-weight:700}
+.amr-box{background:var(--tblr-bg-surface,#fff);border:1px solid var(--amr-line);border-radius:10px;padding:16px;margin-bottom:16px}
+.amr table{width:100%;border-collapse:collapse}.amr th{text-align:left;font-size:.75rem;color:var(--amr-muted)}
+.amr th,.amr td{padding:10px 8px;border-bottom:1px solid var(--amr-line);vertical-align:top}
+.amr-scroll{overflow-x:auto}.amr small,.amr-muted{color:var(--amr-muted)}
+.amr-pill{display:inline-block;border-radius:99px;padding:2px 10px;font-size:.75rem;font-weight:700;background:rgba(128,140,155,.18)}
+.amr-pill.applied{background:#e3f4e5;color:#1b6b34}.amr-pill.rejected,.amr-pill.invalid{background:#fdecea;color:#b3261e}
+.amr-pill.pending,.amr-pill.conflict{background:#fff3dc;color:#8a5200}
+.amr-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}.amr-bar input[type=text]{flex:1;min-width:220px}
+.amr-pass{border-color:#0079bf}.amr-pass code{font-size:1rem;user-select:all}
+.amr-login{display:grid;grid-template-columns:minmax(180px,1.4fr) 110px minmax(200px,1.4fr) minmax(170px,1fr) auto;gap:12px;align-items:start;padding:12px 0;border-bottom:1px solid var(--amr-line)}
+.amr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+@media(max-width:900px){.amr-login{grid-template-columns:1fr}}
+</style>
+<div class="amr">
+    <div class="amr-head">
+        <div>
+            <h2><i class="ti ti-school"></i> Pedidos das escolas</h2>
+            <small>Última sincronização: <?= $date($settings['date_sync'] ?? null) ?></small>
+        </div>
+        <div style="display:flex;gap:8px">
+            <a class="btn btn-outline-secondary" href="<?= $h($CFG_GLPI['root_doc']) ?>/plugins/assetmgrstatus/front/maintenance.php"><i class="ti ti-arrow-left"></i>&nbsp;Inventário</a>
+            <?= $form('sync') ?><button class="btn btn-primary" <?= RemoteStatus::configured() ? '' : 'disabled' ?>><i class="ti ti-refresh"></i>&nbsp;Sincronizar agora</button></form>
+        </div>
+    </div>
+    <?php if (!RemoteStatus::configured()): ?>
+        <div class="alert alert-warning">A página ainda não está ligada. Publique o Apps Script (veja <b>appscript/README.md</b> do plugin) e preencha a aba Configuração.</div>
+    <?php elseif ((string) ($settings['last_error'] ?? '') !== ''): ?>
+        <div class="alert alert-danger">Última sincronização falhou: <?= $h($settings['last_error']) ?></div>
+    <?php endif; ?>
+    <nav class="amr-tabs">
+        <?php foreach ($tabs as $key => [$label, $icon]): ?>
+            <a href="<?= $h($base) ?>?tab=<?= $key ?>" class="<?= $tab === $key ? 'on' : '' ?>"><i class="ti <?= $icon ?>"></i> <?= $label ?><?= $key === 'requests' && $pending ? ' (' . $pending . ')' : '' ?></a>
+        <?php endforeach; ?>
+    </nav>
+
+<?php if ($tab === 'requests'):
+    $map  = RemoteStatus::statusMap();
+    $rows = iterator_to_array($DB->request(['FROM' => RemoteStatus::REQUESTS, 'WHERE' => ['state' => 'pending'], 'ORDER' => ['id ASC'], 'LIMIT' => 300]), false);
+    $old  = iterator_to_array($DB->request(['FROM' => RemoteStatus::REQUESTS, 'WHERE' => ['NOT' => ['state' => 'pending']], 'ORDER' => ['id DESC'], 'LIMIT' => 100]), false);
+    $asset = static function (array $r) use ($h, $CFG_GLPI): string {
+        $name = $h($r['item_name'] !== '' ? $r['item_name'] : 'Máquina #' . $r['items_id']);
+        return $r['itemtype'] === '' ? $name : '<a target="_blank" href="' . $h($CFG_GLPI['root_doc'] . '/front/asset/asset.form.php?class='
+            . preg_replace('/Asset$/', '', basename(str_replace('\\', '/', (string) $r['itemtype'])))
+            . '&id=' . (int) $r['items_id']) . '">' . $name . '</a>';
+    };
+    ?>
+    <?= $form('decide') ?>
+    <div class="amr-box">
+        <h3>Aguardando aprovação</h3>
+        <?php if ($rows === []): ?><p class="amr-muted" style="margin:8px 0 0">Nenhum pedido esperando.</p><?php else: ?>
+        <div class="amr-scroll"><table>
+            <tr><th><input type="checkbox" aria-label="Selecionar todos" onclick="document.querySelectorAll('.amr-id').forEach(c=>c.checked=this.checked)"></th><th>Máquina</th><th>Escola</th><th>Mudança</th><th>Motivo</th><th>Quem pediu</th></tr>
+            <?php foreach ($rows as $r): ?>
+            <tr>
+                <td><input type="checkbox" class="amr-id" name="ids[]" value="<?= (int) $r['id'] ?>" aria-label="Selecionar pedido <?= (int) $r['id'] ?>"></td>
+                <td><?= $asset($r) ?><br><small>Pedido #<?= (int) $r['id'] ?></small></td>
+                <td><?= $h($logins[(int) $r['entities_id']]['entity_name'] ?? '') ?></td>
+                <td><?= $h($r['status_from']) ?> → <b><?= $h($r['status_to']) ?></b><br><small>No plugin: <?= $h(MaintenanceRecord::getStatusLabel($map[$r['status_to']] ?? '')) ?></small></td>
+                <td style="white-space:pre-line"><?= $h($r['reason']) ?></td>
+                <td><?= $h($r['requester']) ?><br><small><?= $h($r['via']) ?> · <?= $date($r['date_request']) ?></small></td>
+            </tr>
+            <?php endforeach; ?>
+        </table></div>
+        <div class="amr-bar">
+            <input type="text" class="form-control" name="note" maxlength="300" placeholder="Observação para a escola (obrigatória ao recusar)" aria-label="Observação para a escola">
+            <button class="btn btn-success" name="decision" value="approve"><i class="ti ti-check"></i>&nbsp;Aprovar selecionados</button>
+            <button class="btn btn-outline-danger" name="decision" value="reject"><i class="ti ti-x"></i>&nbsp;Recusar selecionados</button>
+        </div>
+        <?php endif; ?>
+    </div>
+    </form>
+    <div class="amr-box">
+        <h3>Últimos pedidos decididos</h3>
+        <?php if ($old === []): ?><p class="amr-muted" style="margin:8px 0 0">Nada por aqui ainda.</p><?php else: ?>
+        <div class="amr-scroll"><table>
+            <tr><th>Pedido</th><th>Máquina</th><th>Escola</th><th>Mudança</th><th>Quem pediu</th><th>Resultado</th></tr>
+            <?php foreach ($old as $r): ?>
+            <tr>
+                <td>#<?= (int) $r['id'] ?><br><small><?= $date($r['date_request']) ?></small></td><td><?= $asset($r) ?></td>
+                <td><?= $h($logins[(int) $r['entities_id']]['entity_name'] ?? '') ?></td>
+                <td><?= $h($r['status_from']) ?> → <?= $h($r['status_to']) ?></td>
+                <td><?= $h($r['requester']) ?><br><small><?= $h($r['via']) ?></small></td>
+                <td><span class="amr-pill <?= $h($r['state']) ?>"><?= $h(RemoteStatus::STATES[$r['state']] ?? $r['state']) ?></span>
+                    <?php if ($r['users_id']): ?><br><small><?= $h(getUserName((int) $r['users_id'])) ?> · <?= $date($r['date_decision']) ?></small><?php endif; ?>
+                    <?php if ($r['note'] !== ''): ?><br><small><?= $h($r['note']) ?></small><?php endif; ?></td>
+            </tr>
+            <?php endforeach; ?>
+        </table></div>
+        <?php endif; ?>
+    </div>
+
+<?php elseif ($tab === 'logins'): ?>
+    <?php if ($passwords !== []): ?>
+    <div class="amr-box amr-pass">
+        <h3>Senhas novas: copie agora</h3>
+        <p class="amr-muted">Elas não ficam guardadas em lugar nenhum e não aparecem de novo. Se perder, gere outra.</p>
+        <div class="amr-scroll"><table>
+            <tr><th>Escola</th><th>CIE</th><th>Senha</th></tr>
+            <?php foreach ($passwords as $entity => $password): ?>
+            <tr><td><?= $h($logins[$entity]['entity_name']) ?></td><td><?= $h($logins[$entity]['cie']) ?></td><td><code><?= $h($password) ?></code></td></tr>
+            <?php endforeach; ?>
+        </table></div>
+    </div>
+    <?php endif; ?>
+    <div class="amr-box">
+        <h3>Login de cada escola</h3>
+        <p class="amr-muted">A escola entra com CIE e senha ou com uma conta Google cujo e-mail esteja na lista dela. Mudar senha, CIE ou e-mails derruba quem estiver conectado.</p>
+        <div class="amr-bar">
+            <?= $form('create_all', '', 'onsubmit="return confirm(\'Criar login e senha para todas as escolas que ainda não têm?\')"') ?><button class="btn btn-primary"><i class="ti ti-wand"></i>&nbsp;Criar os logins que faltam</button></form>
+            <?= $form('import_emails') ?><button class="btn btn-outline-secondary"><i class="ti ti-download"></i>&nbsp;Trazer e-mails do Tralla</button></form>
+        </div>
+        <?php foreach ($logins as $entity => $login):
+            $cie = (string) $login['cie'] !== '' ? (string) $login['cie'] : RemoteStatus::suggestCie((string) $login['entity_name']); ?>
+        <?= $form('login', 'amr-login') ?>
+            <input type="hidden" name="entities_id" value="<?= (int) $entity ?>">
+            <div><b><?= $h($login['entity_name']) ?></b><br>
+                <small><?= (int) $login['id'] === 0 ? 'Sem login' : ($login['hash'] !== '' ? 'Com senha' : 'Só conta Google') . ' · página: ' . $date($login['date_push']) ?></small><br>
+                <label><input type="checkbox" name="is_active" value="1" <?= (int) $login['id'] === 0 || (int) $login['is_active'] === 1 ? 'checked' : '' ?>> Ativo</label></div>
+            <input class="form-control" name="cie" value="<?= $h($cie) ?>" placeholder="CIE" inputmode="numeric" aria-label="CIE">
+            <textarea class="form-control" name="emails" rows="2" placeholder="E-mails Google, um por linha" aria-label="E-mails Google"><?= $h($login['emails']) ?></textarea>
+            <div><select class="form-select" name="password_mode" aria-label="Senha" onchange="this.nextElementSibling.hidden=this.value!=='type'">
+                <option value="keep"><?= $login['hash'] !== '' ? 'Manter senha' : 'Sem senha' ?></option><option value="new">Gerar senha nova</option><option value="type">Digitar senha</option>
+            </select><input class="form-control mt-1" type="password" name="password" minlength="10" maxlength="100" autocomplete="new-password" placeholder="Mínimo 10 caracteres" hidden></div>
+            <button class="btn btn-outline-primary">Salvar</button>
+        </form>
+        <?php endforeach; ?>
+    </div>
+
+<?php elseif ($tab === 'config'): ?>
+    <div class="amr-box">
+        <?= $form('config') ?>
+        <h3>Apps Script</h3>
+        <p class="amr-muted">O passo a passo está em <b>appscript/README.md</b>. O GLPI é quem chama o Google: nada precisa ser aberto na rede.</p>
+        <label class="form-label" for="amr-url">URL do App da Web</label>
+        <input class="form-control mb-3" id="amr-url" name="url" value="<?= $h($settings['url'] ?? '') ?>" placeholder="https://script.google.com/macros/s/.../exec">
+        <label class="form-label" for="amr-secret">Segredo (mostrado pela função configurar)</label>
+        <input class="form-control mb-3" id="amr-secret" type="password" name="secret" autocomplete="new-password" placeholder="<?= !empty($settings['secret_encrypted']) ? 'Salvo. Deixe em branco para manter.' : 'Cole o segredo' ?>">
+        <label class="form-label" for="amr-client">ID do cliente Google (opcional, liga o botão "Entrar com Google")</label>
+        <input class="form-control mb-3" id="amr-client" name="client_id" value="<?= $h($settings['client_id'] ?? '') ?>" placeholder="000000-xxxx.apps.googleusercontent.com">
+        <h3>Status da planilha → status no plugin</h3>
+        <p class="amr-muted">A escola escolhe um dos status da planilha oficial. Ao aprovar, o plugin grava o correspondente, e o histórico guarda o nome escolhido pela escola.</p>
+        <div class="amr-grid mb-3">
+            <?php foreach (RemoteStatus::statusMap() as $sheet => $to): ?>
+            <label><?= $h($sheet) ?><select class="form-select" name="map[<?= $h($sheet) ?>]">
+                <?php foreach (MaintenanceRecord::getStatusOptions() as $key => $label): ?><option value="<?= $h($key) ?>" <?= $key === $to ? 'selected' : '' ?>><?= $h($label) ?></option><?php endforeach; ?>
+            </select></label>
+            <?php endforeach; ?>
+        </div>
+        <button class="btn btn-primary"><i class="ti ti-device-floppy"></i>&nbsp;Salvar</button>
+        </form>
+        <div class="amr-bar"><?= $form('test') ?><button class="btn btn-outline-secondary"><i class="ti ti-plug"></i>&nbsp;Testar conexão</button></form></div>
+    </div>
+
+<?php else: ?>
+    <div class="amr-box amr-scroll"><table>
+        <tr><th>Quando</th><th>Tipo</th><th>O que aconteceu</th><th>Usuário</th></tr>
+        <?php foreach ($DB->request(['FROM' => RemoteStatus::LOGS, 'ORDER' => ['id DESC'], 'LIMIT' => 200]) as $r): ?>
+        <tr><td><?= $date($r['date_creation']) ?></td><td><?= $h(['page' => 'Página', 'login' => 'Login', 'config' => 'Configuração', 'sync' => 'Sincronização', 'error' => 'Erro'][$r['type']] ?? $r['type']) ?></td>
+            <td><?= $h($r['message']) ?></td><td><?= $r['users_id'] ? $h(getUserName((int) $r['users_id'])) : '—' ?></td></tr>
+        <?php endforeach; ?>
+    </table></div>
+<?php endif; ?>
+</div>
+<?php
+Html::footer();

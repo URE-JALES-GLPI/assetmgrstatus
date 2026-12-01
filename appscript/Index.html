@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="robots" content="noindex">
+<title>Máquinas da escola</title>
+<style>
+:root{--bg:#f1f4f8;--card:#fff;--soft:#e8f2f9;--text:#172b4d;--muted:#5f6f86;--line:#dbe2ea;--pri:#0079bf;--pri2:#02609b;--on:#fff;--bad:#c62828;--badbg:#fdecea;--ok:#1b7f3b;--okbg:#e3f4e5;--warn:#8a5200;--warnbg:#fff1d9;--vio:#6a3fa0;--viobg:#f0e7fb;--graybg:#e6eaf0;--shadow:0 1px 2px rgba(23,43,77,.08),0 6px 20px rgba(23,43,77,.05);color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101418;--card:#1b2129;--soft:#17303f;--text:#e8edf3;--muted:#9aa8b7;--line:#34404c;--pri:#4aa3df;--pri2:#79bde9;--on:#06121b;--bad:#f28b82;--badbg:#42201f;--ok:#81c995;--okbg:#1b3724;--warn:#f6c26b;--warnbg:#3d2e14;--vio:#d7aefb;--viobg:#33244a;--graybg:#2a333e;--shadow:none;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;-webkit-text-size-adjust:100%}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid var(--pri);outline-offset:2px}
+.btn{border:0;border-radius:10px;background:var(--pri);color:var(--on);font-weight:700;min-height:48px;padding:10px 18px}
+.btn:hover:not(:disabled){background:var(--pri2)}
+.btn.ghost{background:none;border:1px solid var(--line);color:var(--text);min-height:40px;padding:6px 14px;font-weight:600}
+.btn.ghost:hover:not(:disabled){background:var(--soft)}
+.field{display:block;margin-bottom:14px}.field span{display:block;font-weight:700;font-size:14px;margin-bottom:5px}
+.field input,.field textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;min-height:48px;padding:10px 14px}
+.msg{border-radius:10px;padding:10px 14px;margin:0 0 14px;font-size:15px;background:var(--badbg);color:var(--bad)}
+.msg.ok{background:var(--okbg);color:var(--ok)}.msg.info{background:var(--soft);color:var(--text)}
+/* entrada */
+#enter{min-height:100vh;display:grid;place-items:center;padding:24px 16px}
+.login{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);overflow:hidden}
+.login header{background:var(--pri);color:var(--on);padding:26px 24px}
+.login header small{font-weight:800;letter-spacing:.06em;opacity:.9}.login h1{font-size:24px;margin:2px 0 0;line-height:1.2}
+.login form{padding:22px 24px 24px}.login .btn{width:100%}
+.or{display:flex;gap:12px;align-items:center;color:var(--muted);font-size:14px;margin:18px 0}.or:before,.or:after{content:"";flex:1;height:1px;background:var(--line)}
+#gbtn{display:flex;justify-content:center;min-height:44px}
+/* painel */
+.top{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line)}
+.wrap{max-width:1080px;margin:0 auto;padding:0 16px}
+.bar{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0}
+.bar h1{font-size:18px;line-height:1.2;margin:0}.bar small{color:var(--muted);font-size:13px}
+.tabs{display:flex;gap:4px}.tabs button{background:none;border:0;border-bottom:3px solid transparent;padding:8px 12px;font-weight:600;color:var(--muted)}
+.tabs button[aria-selected=true]{color:var(--text);border-color:var(--pri)}
+main{padding:16px 16px 120px;max-width:1080px;margin:0 auto}
+.filters{display:grid;grid-template-columns:1fr auto;gap:10px;margin-bottom:12px}
+.filters input,.filters select{background:var(--card);border:1px solid var(--line);border-radius:10px;min-height:46px;padding:8px 14px;width:100%;min-width:0}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 12px;scrollbar-width:none}
+.chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:99px;padding:7px 14px;font-size:14px;font-weight:600}
+.chip[aria-pressed=true]{background:var(--pri);border-color:var(--pri);color:var(--on)}
+.list{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(310px,1fr))}
+@media(max-width:360px){.list{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:start;box-shadow:var(--shadow)}
+.card.sel{border-color:var(--pri);box-shadow:0 0 0 1px var(--pri)}
+.card input[type=checkbox]{width:22px;height:22px;margin:1px 0 0;accent-color:var(--pri)}
+.card b{overflow-wrap:anywhere}.card .sub{color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+.card .foot{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;min-height:40px}
+.pill{border-radius:99px;padding:3px 11px;font-size:13px;font-weight:700;background:var(--graybg);color:var(--text)}
+.t-ok{background:var(--okbg);color:var(--ok)}.t-bad{background:var(--badbg);color:var(--bad)}.t-warn{background:var(--warnbg);color:var(--warn)}.t-vio{background:var(--viobg);color:var(--vio)}
+.note{font-size:13px;color:var(--muted);font-weight:600}
+.req{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.req p{margin:6px 0 0;white-space:pre-line;overflow-wrap:anywhere}.req .row{display:flex;justify-content:space-between;gap:10px;align-items:start}
+.empty{text-align:center;color:var(--muted);padding:48px 16px}
+.more{display:block;margin:16px auto}
+.action{position:fixed;inset:auto 0 0;z-index:6;background:var(--card);border-top:1px solid var(--line);padding:12px 0 calc(12px + env(safe-area-inset-bottom))}
+.action .wrap{display:flex;gap:10px;align-items:center}.action span{flex:1;font-weight:700}
+dialog{border:0;border-radius:18px;background:var(--card);color:var(--text);padding:0;width:min(520px,calc(100vw - 24px));max-height:92vh;overflow:auto}
+dialog::backdrop{background:rgba(9,20,34,.55)}
+dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:anywhere}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0}
+.opts label{border:1px solid var(--line);border-radius:10px;padding:11px 12px;display:flex;gap:9px;align-items:center;min-height:48px;font-weight:600;font-size:15px;line-height:1.2}
+.opts input{accent-color:var(--pri);width:18px;height:18px;margin:0;flex:none}.opts label:has(:checked){border-color:var(--pri);background:var(--soft)}
+.two{display:grid;grid-template-columns:auto 1fr;gap:10px}.two .ghost{min-height:48px}
+@media(max-width:600px){dialog{margin:auto auto 0;width:100vw;max-width:100vw;border-radius:18px 18px 0 0}.filters{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<section id="enter">
+  <div class="login">
+    <header><small>URE JALES</small><h1>Máquinas da escola</h1></header>
+    <form id="loginForm">
+      <p class="msg" id="loginMsg" role="alert" hidden></p>
+      <label class="field"><span>Seu nome e sobrenome</span><input id="fName" autocomplete="name" maxlength="120" required></label>
+      <label class="field"><span>CIE da escola</span><input id="fCie" inputmode="numeric" autocomplete="username" maxlength="10" required></label>
+      <label class="field"><span>Senha da escola</span><input id="fPass" type="password" autocomplete="current-password" maxlength="100" required></label>
+      <button class="btn" id="loginBtn">Entrar</button>
+      <div id="google" hidden><div class="or">ou</div><div id="gbtn"></div></div>
+    </form>
+  </div>
+</section>
+
+<section id="panel" hidden>
+  <div class="top"><div class="wrap">
+    <div class="bar"><div><h1 id="school"></h1><small id="who"></small></div><button class="btn ghost" id="exit">Sair</button></div>
+    <div class="tabs" role="tablist"><button role="tab" id="tabM" aria-selected="true">Máquinas</button><button role="tab" id="tabR" aria-selected="false">Pedidos</button></div>
+  </div></div>
+  <main>
+    <p class="msg" id="msg" role="status" hidden></p>
+    <div id="viewM">
+      <div class="filters"><input id="search" type="search" placeholder="Nome, nº de série ou controle" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select></div>
+      <div class="chips" id="chips"></div>
+      <div class="list" id="list"></div>
+      <button class="btn ghost more" id="more" hidden>Mostrar mais</button>
+    </div>
+    <div id="viewR" hidden></div>
+  </main>
+  <div class="action" id="action" hidden><div class="wrap"><span id="count"></span><button class="btn ghost" id="clear">Limpar</button><button class="btn" id="openMany">Mudar status</button></div></div>
+</section>
+
+<dialog id="dlg" aria-labelledby="dlgTitle"><form id="dlgForm">
+  <h2 id="dlgTitle"></h2><div class="note" id="dlgSub"></div>
+  <div class="opts" id="opts" role="radiogroup" aria-label="Novo status"></div>
+  <label class="field"><span>O que aconteceu?</span><textarea id="reason" rows="3" minlength="5" maxlength="500" required placeholder="Ex.: tela trincada, não liga"></textarea></label>
+  <p class="msg" id="dlgMsg" role="alert" hidden></p>
+  <p class="note">O pedido vai para a URE. O status só muda depois da aprovação.</p>
+  <div class="two"><button type="button" class="btn ghost" id="cancel">Cancelar</button><button class="btn" id="send">Enviar pedido</button></div>
+</form></dialog>
+
+<script>
+(function () {
+  'use strict';
+  // Só para a página do GitHub Pages: cole aqui a URL /exec do Apps Script.
+  var SCRIPT_URL = '';
+
+  var TONES = { 'Disponível': 't-ok', 'Danificado': 't-bad', 'Inservível': 't-bad', 'Chamado aberto': 't-warn', 'Em manutenção': 't-warn', 'Aguardando peça': 't-vio' };
+  var STATES = { pending: ['Aguardando aprovação', 't-warn'], applied: ['Aprovado', 't-ok'], rejected: ['Recusado', 't-bad'], conflict: ['Não aplicado', 't-warn'], invalid: ['Não aceito', 't-bad'] };
+  var PAGE = 60;
+  var data = null, token = '', selected = {}, chip = '', shown = PAGE, target = [], idle = null;
+  var inScript = typeof google !== 'undefined' && google.script && google.script.run;
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) { n.className = cls; } if (text !== undefined) { n.textContent = text; } return n; }
+  function plain(v) { return String(v || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); }
+  function say(node, text, tone) { node.textContent = text || ''; node.className = 'msg ' + (tone || ''); node.hidden = !text; }
+  function date(v) { var d = new Date(String(v).replace(' ', 'T')); return isNaN(d) ? '' : d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }
+  function store(v) { try { v === null ? sessionStorage.removeItem('ams') : sessionStorage.setItem('ams', v); } catch (e) { /* sem armazenamento: pede login de novo */ } }
+  function newId() { return Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); }
+
+  async function call(body) {
+    var answer;
+    try {
+      if (inScript) {
+        answer = await new Promise(function (ok, no) { google.script.run.withSuccessHandler(ok).withFailureHandler(no).api(body); });
+      } else {
+        // Sem cookies: evita o erro do Google em navegador com várias contas conectadas.
+        var r = await fetch(SCRIPT_URL, { method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) });
+        answer = await r.json();
+      }
+    } catch (e) { throw new Error('Sem conexão com a página. Confira a internet e tente de novo.'); }
+    if (!answer || !answer.ok) {
+      var error = new Error(answer && answer.error || 'Algo deu errado. Tente de novo.');
+      error.expired = !!(answer && answer.expired);
+      throw error;
+    }
+    return answer;
+  }
+
+  function leave(text) {
+    token = ''; data = null; selected = {}; store(null); clearInterval(idle);
+    if ($('dlg').open) { $('dlg').close(); }
+    $('panel').hidden = true; $('enter').hidden = false; $('fPass').value = '';
+    say($('loginMsg'), text, 'info');
+  }
+
+  function enter(answer) {
+    if (answer.token) { token = answer.token; store(token); }
+    $('fPass').value = ''; say($('loginMsg'), ''); say($('msg'), '');
+    update(answer);
+    $('enter').hidden = true; $('panel').hidden = false; tab('M');
+    clearInterval(idle);
+    idle = setInterval(refresh, 120000);
+  }
+
+  async function refresh() {
+    if (document.hidden || $('dlg').open || !token) { return; }
+    try { update(await call({ action: 'list', token: token, auto: true })); } catch (e) { if (e.expired) { leave(e.message); } }
+  }
+
+  function update(answer) {
+    data = answer;
+    data.pending = {};
+    data.requests.forEach(function (r) { if (r.state === 'pending') { data.pending[r.id] = r; } });
+    Object.keys(selected).forEach(function (id) {
+      var m = data.machines.filter(function (x) { return String(x.id) === id; })[0];
+      if (!m || m.locked || data.pending[m.id]) { delete selected[id]; }
+    });
+    $('school').textContent = data.school;
+    $('who').textContent = data.name + ' · atualizado em ' + date(data.updated);
+    var types = data.machines.map(function (m) { return m.type; }).filter(function (t, i, a) { return a.indexOf(t) === i; }).sort();
+    var keep = $('type').value;
+    $('type').replaceChildren.apply($('type'), [''].concat(types).map(function (t) { var o = el('option', '', t || 'Todos os tipos'); o.value = t; return o; }));
+    $('type').value = types.indexOf(keep) >= 0 ? keep : '';
+    render();
+  }
+
+  function base() {
+    var words = plain($('search').value).split(/\s+/).filter(Boolean), type = $('type').value;
+    return data.machines.filter(function (m) {
+      var text = plain([m.name, m.serial, m.control, m.maker, m.type].join(' '));
+      return (!type || m.type === type) && words.every(function (w) { return text.indexOf(w) >= 0; });
+    });
+  }
+
+  function render() {
+    var all = base(), counts = {};
+    all.forEach(function (m) { counts[m.status] = (counts[m.status] || 0) + 1; });
+    var waiting = all.filter(function (m) { return data.pending[m.id]; }).length;
+    var options = [['', 'Todas', all.length]].concat(data.statuses.map(function (s) { return [s, s, counts[s] || 0]; }), [['*', 'Com pedido', waiting]]);
+    $('chips').replaceChildren.apply($('chips'), options.filter(function (o) { return o[0] === '' || o[2] || o[0] === chip; }).map(function (o) {
+      var b = el('button', 'chip', o[1] + ' ' + o[2]);
+      b.type = 'button'; b.setAttribute('aria-pressed', chip === o[0]);
+      b.onclick = function () { chip = o[0]; shown = PAGE; render(); };
+      return b;
+    }));
+    var rows = all.filter(function (m) { return !chip || (chip === '*' ? data.pending[m.id] : m.status === chip); });
+    $('list').replaceChildren.apply($('list'), rows.slice(0, shown).map(card));
+    if (!rows.length) { $('list').append(el('div', 'empty', data.machines.length ? 'Nenhuma máquina com esse filtro.' : 'Nenhuma máquina cadastrada para esta escola.')); }
+    $('more').hidden = rows.length <= shown;
+    var open = Object.keys(data.pending).length;
+    $('tabR').textContent = 'Pedidos' + (open ? ' (' + open + ')' : '');
+    requests(); bar();
+  }
+
+  function card(m) {
+    var c = el('label', 'card' + (selected[m.id] ? ' sel' : '')), box = el('input'), info = el('div'), foot = el('div', 'foot');
+    var wait = data.pending[m.id];
+    box.type = 'checkbox'; box.checked = !!selected[m.id]; box.disabled = !!(m.locked || wait);
+    box.setAttribute('aria-label', 'Selecionar ' + m.name);
+    box.onchange = function () {
+      if (box.checked) { selected[m.id] = true; } else { delete selected[m.id]; }
+      c.classList.toggle('sel', box.checked); bar();
+    };
+    info.append(el('b', '', m.name || 'Sem nome'), el('div', 'sub', [m.type, m.maker].filter(Boolean).join(' · ')));
+    info.append(el('div', 'sub', [m.serial && 'Série ' + m.serial, m.control && 'Controle ' + m.control].filter(Boolean).join(' · ') || 'Sem número de série'));
+    foot.append(el('span', 'pill ' + (TONES[m.status] || ''), m.status));
+    if (m.locked) { foot.append(el('span', 'note', 'Em transferência')); }
+    else if (wait) { foot.append(el('span', 'note', 'Pedido: ' + wait.status)); }
+    else {
+      var b = el('button', 'btn ghost', 'Mudar status');
+      b.type = 'button'; b.onclick = function (e) { e.preventDefault(); ask([m]); };
+      foot.append(b);
+    }
+    c.append(box, info, foot);
+    return c;
+  }
+
+  function bar() {
+    var n = Object.keys(selected).length;
+    $('action').hidden = !n || !$('viewR').hidden;
+    $('count').textContent = n + (n === 1 ? ' máquina' : ' máquinas');
+  }
+
+  function requests() {
+    var nodes = data.requests.map(function (r) {
+      var box = el('div', 'req'), row = el('div', 'row'), state = STATES[r.state] || [r.state, ''];
+      row.append(el('b', '', r.name || 'Máquina'), el('span', 'pill ' + state[1], state[0]));
+      box.append(row, el('div', 'sub', 'Pedido para: ' + r.status), el('p', '', r.reason));
+      if (r.note) { box.append(el('p', 'msg info', 'URE: ' + r.note)); }
+      box.append(el('div', 'note', r.by + ' · ' + date(r.at)));
+      return box;
+    });
+    $('viewR').replaceChildren.apply($('viewR'), nodes.length ? nodes : [el('div', 'empty', 'Nenhum pedido feito ainda.')]);
+  }
+
+  function tab(which) {
+    $('viewM').hidden = which !== 'M'; $('viewR').hidden = which !== 'R';
+    $('tabM').setAttribute('aria-selected', which === 'M'); $('tabR').setAttribute('aria-selected', which === 'R');
+    bar(); window.scrollTo(0, 0);
+  }
+
+  function ask(machines) {
+    if (machines.length > 50) { say($('msg'), 'Escolha até 50 máquinas por vez.'); window.scrollTo(0, 0); return; }
+    // O número do pedido nasce aqui: reenviar depois de uma falha não cria outro.
+    target = machines.map(function (m) { return { id: m.id, base: m.base, uuid: newId() }; });
+    $('dlgTitle').textContent = machines.length === 1 ? machines[0].name || 'Máquina' : machines.length + ' máquinas';
+    $('dlgSub').textContent = machines.length === 1 ? 'Status atual: ' + machines[0].status : 'O mesmo status e motivo valem para todas.';
+    $('opts').replaceChildren.apply($('opts'), data.statuses.filter(function (s) { return machines.length > 1 || s !== machines[0].status; }).map(function (s) {
+      var l = el('label'), r = el('input'); r.type = 'radio'; r.name = 'status'; r.value = s; r.required = true; l.append(r, s); return l;
+    }));
+    $('reason').value = ''; say($('dlgMsg'), ''); $('dlg').showModal();
+  }
+
+  $('loginForm').onsubmit = async function (e) {
+    e.preventDefault();
+    $('loginBtn').disabled = true; $('loginBtn').textContent = 'Entrando…'; say($('loginMsg'), '');
+    try { enter(await call({ action: 'login', name: $('fName').value, cie: $('fCie').value, password: $('fPass').value })); }
+    catch (error) { say($('loginMsg'), error.message); }
+    $('loginBtn').disabled = false; $('loginBtn').textContent = 'Entrar';
+  };
+  $('dlgForm').onsubmit = async function (e) {
+    e.preventDefault();
+    var status = document.querySelector('input[name=status]:checked');
+    $('send').disabled = $('cancel').disabled = true; $('send').textContent = 'Enviando…'; say($('dlgMsg'), '');
+    try {
+      var answer = await call({ action: 'change', token: token, status: status.value, reason: $('reason').value, items: target });
+      $('dlg').close(); selected = {}; update(answer);
+      var text = answer.done ? answer.done + (answer.done === 1 ? ' pedido enviado' : ' pedidos enviados') + ' para a URE. ' : '';
+      var bad = answer.problems.map(function (p) { return (p.name || 'Máquina') + ': ' + p.error; }).join(' ');
+      say($('msg'), text + bad, bad ? '' : 'ok'); window.scrollTo(0, 0);
+    } catch (error) {
+      if (error.expired) { leave(error.message); } else { say($('dlgMsg'), error.message); }
+    }
+    $('send').disabled = $('cancel').disabled = false; $('send').textContent = 'Enviar pedido';
+  };
+  $('dlg').oncancel = function (e) { if ($('send').disabled) { e.preventDefault(); } };
+  $('cancel').onclick = function () { $('dlg').close(); };
+  $('clear').onclick = function () { selected = {}; render(); };
+  $('openMany').onclick = function () { ask(data.machines.filter(function (m) { return selected[m.id]; })); };
+  $('more').onclick = function () { shown += PAGE; render(); };
+  $('search').oninput = $('type').onchange = function () { shown = PAGE; render(); };
+  $('tabM').onclick = function () { tab('M'); };
+  $('tabR').onclick = function () { tab('R'); };
+  $('exit').onclick = function () { var t = token; leave(''); call({ action: 'logout', token: t }).catch(function () {}); };
+  document.addEventListener('visibilitychange', refresh);
+
+  function googleButton(clientId) {
+    // O botão do Google não funciona dentro da moldura do Apps Script, só na página do GitHub Pages.
+    if (!clientId || inScript) { return; }
+    var s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.onload = function () {
+      google.accounts.id.initialize({ client_id: clientId, callback: async function (r) {
+        say($('loginMsg'), 'Entrando…', 'info');
+        try { enter(await call({ action: 'google', credential: r.credential })); } catch (error) { say($('loginMsg'), error.message); }
+      } });
+      google.accounts.id.renderButton($('gbtn'), { theme: 'outline', size: 'large', text: 'signin_with', locale: 'pt-BR', width: 280 });
+      $('google').hidden = false;
+    };
+    document.head.append(s);
+  }
+
+  (async function () {
+    if (!inScript && !/^https:\/\/script\.google\.com\/.+\/exec$/.test(SCRIPT_URL)) {
+      say($('loginMsg'), 'A página ainda não foi ligada ao Apps Script.', 'info'); $('loginBtn').disabled = true; return;
+    }
+    try { token = sessionStorage.getItem('ams') || ''; } catch (e) { token = ''; }
+    if (token) {
+      try { enter(await call({ action: 'list', token: token })); } catch (e) { leave(e.expired ? e.message : ''); }
+    }
+    try { googleButton((await call({ action: 'boot' })).client_id); } catch (e) { if (!token) { say($('loginMsg'), e.message); } }
+  })();
+})();
+</script>
+</body>
+</html>

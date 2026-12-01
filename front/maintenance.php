@@ -236,6 +236,12 @@ if ($can_admin_entity) {
                class="am-btn am-btn-secondary" style="padding:8px 14px;font-size:.82rem;">
                 <i class="ti ti-report"></i> Relatórios
             </a>
+            <?php if (\GlpiPlugin\Assetmgrstatus\RemoteStatus::canManage()): $am_remote_pending = \GlpiPlugin\Assetmgrstatus\RemoteStatus::pendingCount(); ?>
+            <a href="<?= $CFG_GLPI['root_doc'] ?>/plugins/assetmgrstatus/front/remote.php"
+               class="am-btn <?= $am_remote_pending ? 'am-btn-primary' : 'am-btn-secondary' ?>" style="padding:8px 14px;font-size:.82rem;">
+                <i class="ti ti-school"></i> Escolas<?= $am_remote_pending ? ' (' . $am_remote_pending . ')' : '' ?>
+            </a>
+            <?php endif; ?>
             <a href="http://10.180.152.27/glpi/plugins/cadastroativos/Cadastro" target="_blank"
                class="am-btn am-btn-secondary" style="padding:8px 14px;font-size:.82rem;">
                 <i class="ti ti-plus"></i> Cadastrar

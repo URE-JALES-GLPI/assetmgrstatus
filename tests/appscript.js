@@ -1,0 +1,116 @@
+// Testa appscript/Code.gs com Drive, propriedades e cache de mentira: node tests/appscript.js
+const fs = require('fs'), path = require('path'), vm = require('vm'), crypto = require('crypto'), assert = require('assert');
+
+const props = {}, cache = {}, files = {};
+let now = Date.now(), seq = 0, tokeninfo = null;
+class FakeDate extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }
+const file = id => ({ getId: () => id, isTrashed: () => false, setContent: c => { files[id].c = c; }, getBlob: () => ({ getDataAsString: () => files[id].c }) });
+const folder = { createFile: (n, c) => { const id = 'f' + ++seq; files[id] = { n, c }; return file(id); }, getId: () => 'pasta',
+  getFilesByName: n => ({ hasNext: () => Object.values(files).some(f => f.n === n) }) };
+const ctx = vm.createContext({
+  Date: FakeDate, Error, Logger: { log() {} },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; } }) },
+  CacheService: { getScriptCache: () => ({ get: k => cache[k] && cache[k].t > now ? cache[k].v : null, put: (k, v, s) => { cache[k] = { v, t: now + s * 1000 }; }, remove: k => { delete cache[k]; } }) },
+  LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+  DriveApp: { createFolder: () => folder, getFolderById: () => folder, getFileById: id => { if (!files[id]) throw new Error('sumiu'); return file(id); } },
+  UrlFetchApp: { getRequest() {}, fetch: () => ({ getResponseCode: () => tokeninfo ? 200 : 400, getContentText: () => JSON.stringify(tokeninfo) }) },
+  Utilities: { getUuid: () => crypto.randomUUID(), DigestAlgorithm: {}, Charset: {}, computeDigest: (a, v) => crypto.createHash('sha256').update(v).digest(), base64EncodeWebSafe: b => Buffer.from(b).toString('base64url') },
+  ContentService: { MimeType: {}, createTextOutput: t => ({ setMimeType: () => t }) },
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../appscript/Code.gs'), 'utf8'), ctx);
+const raw = body => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify(body) } }));
+const glpi = (action, extra) => raw({ secret: props.SECRET, action, ...extra });
+const uuid = () => crypto.randomBytes(16).toString('hex');
+let n = 0;
+const ok = (value, label) => { assert(value, label); n++; console.log('ok', label); };
+
+for (const [p, s, i] of [['abc', 'sal', 1], ['çãé-senha-🙂', 'a1b2', 1000], ['x'.repeat(90), 'f0', 500], ['abcd-efgh-jkmn', '00112233445566778899aabbccddeeff', 20000]]) {
+  ok(ctx.pbkdf2_(p, s, i) === crypto.pbkdf2Sync(p, s, i, 32, 'sha256').toString('hex'), 'PBKDF2 igual ao padrão (' + i + ')');
+}
+
+ctx.configurar();
+const secret = props.SECRET; ctx.configurar();
+ok(secret.length === 64 && secret === props.SECRET, 'segredo gerado uma vez só');
+ok(!raw({ secret: 'errado', action: 'pull' }).ok && !raw({ secret: '', action: 'pull' }).ok && !raw({ action: 'pull' }).ok, 'GLPI sem segredo certo não entra');
+ok(!ctx.api({ secret: 'x', action: 'push', entity: {} }).ok, 'a página não alcança as ações do GLPI');
+const CLIENT = '1-a.apps.googleusercontent.com';
+const settings = { statuses: ['Disponível', 'Danificado', 'Não localizado'], client_id: CLIENT };
+ok(glpi('pull', { settings }).empty === true, 'script vazio avisa o GLPI para mandar tudo');
+
+const school = (id, cie, pass, extra = {}) => ({ id, name: 'EE ' + id, cie, active: true, salt: 's' + id, hash: crypto.pbkdf2Sync(pass, 's' + id, 100, 32, 'sha256').toString('hex'),
+  iterations: 100, version: 'v1', emails: ['escola' + id + '@educacao.sp.gov.br'], requests: [],
+  machines: [{ id: id * 10 + 1, name: 'PC1', status: 'Disponível', base: 'b1', locked: false, type: 'Desktop' }, { id: id * 10 + 2, name: 'PC2', status: 'Disponível', base: 'b2', locked: true, type: 'Desktop' },
+    { id: id * 10 + 3, name: 'PC3', status: 'Disponível', base: 'b3', locked: false, type: 'Desktop' }], ...extra });
+glpi('push', { entity: school(1, '27054', 'senha-da-um') });
+glpi('push', { entity: school(2, '27066', 'senha-da-dois') });
+ok(glpi('pull', { settings }).empty === false, 'escolas recebidas');
+
+const login = (cie, password, name = 'Ana Souza') => raw({ action: 'login', cie, password, name });
+ok(/incorretos/.test(login('27054', 'errada').error), 'senha errada');
+ok(login('99999', 'errada').error === login('27066', 'errada').error, 'CIE inexistente responde igual à senha errada');
+ok(/incorretos/.test(login('27054', 'senha-da-dois').error), 'senha de outra escola não serve');
+ok(/sobrenome/.test(login('27054', 'senha-da-um', 'Ana').error), 'exige nome e sobrenome');
+const a = login('27054', 'senha-da-um');
+ok(a.ok && a.school === 'EE 1' && a.machines.every(m => [11, 12, 13].includes(m.id)), 'entra e vê só as máquinas dela');
+ok(!JSON.stringify(a).includes('hash') && !JSON.stringify(a).includes('salt'), 'hash e sal não saem para a página');
+ok(!Object.keys(cache).some(k => k.includes(a.token)), 'token da sessão não fica guardado');
+ok(!raw({ action: 'list', token: 'x' }).ok && raw({ action: 'list', token: '' }).expired, 'sem sessão não lista');
+
+const change = (token, items, status = 'Danificado', reason = 'tela quebrada') => raw({ action: 'change', token, status, reason, items });
+const u = uuid();
+ok(/não é da sua escola/.test(change(a.token, [{ id: 21, base: 'b1', uuid: uuid() }]).problems[0].error), 'máquina de outra escola barrada');
+ok(/transferência/.test(change(a.token, [{ id: 12, base: 'b2', uuid: uuid() }]).problems[0].error), 'máquina em transferência barrada');
+ok(/Mudou no GLPI/.test(change(a.token, [{ id: 11, base: 'velho', uuid: uuid() }]).problems[0].error), 'lista velha barrada');
+ok(/status da lista/.test(change(a.token, [{ id: 11, base: 'b1', uuid: u }], 'Roubado').error), 'status fora da lista barrado');
+ok(/motivo/.test(change(a.token, [{ id: 11, base: 'b1', uuid: u }], 'Danificado', 'x').error), 'exige motivo');
+ok(/já está/i.test(change(a.token, [{ id: 11, base: 'b1', uuid: uuid() }], 'Disponível').problems[0].error), 'mesmo status barrado');
+ok(!change(a.token, Array.from({ length: 51 }, () => ({ id: 11, base: 'b1', uuid: uuid() }))).ok, 'no máximo 50 por vez');
+const sent = change(a.token, [{ id: 11, base: 'b1', uuid: u }]);
+ok(sent.done === 1 && sent.requests[0].state === 'pending', 'pedido registrado');
+ok(sent.machines[0].status === 'Disponível', 'pedido não muda o status na página');
+ok(change(a.token, [{ id: 11, base: 'b1', uuid: u }]).done === 1 && glpi('pull', { settings }).changes.length === 1, 'mesmo envio repetido não duplica');
+ok(/aguardando/.test(change(a.token, [{ id: 11, base: 'b1', uuid: uuid() }]).problems[0].error), 'segundo pedido da mesma máquina barrado');
+const b = login('27066', 'senha-da-dois');
+ok(b.requests.length === 0, 'uma escola não vê pedidos da outra');
+
+const pulled = glpi('pull', { settings });
+ok(pulled.changes[0].entity === 1 && pulled.changes[0].by === 'Ana Souza' && pulled.changes[0].via === 'CIE 27054', 'GLPI recebe quem pediu');
+ok(glpi('pull', { settings }).changes.length === 1, 'sem confirmação, o GLPI recebe de novo');
+glpi('push', { entity: school(1, '27054', 'senha-da-um', { requests: [{ uuid: u, id: 11, name: 'PC1', status: 'Danificado', reason: 'x', by: 'Ana Souza', state: 'pending', note: '', at: '2026-01-01 10:00:00' }] }) });
+ok(raw({ action: 'list', token: a.token }).requests.length === 1, 'pedido não aparece duas vezes entre receber e confirmar');
+glpi('ack', { uuids: [u] });
+ok(glpi('pull', { settings }).changes.length === 0, 'confirmado sai da fila');
+ok(change(a.token, [{ id: 11, base: 'b1', uuid: u }]).done === 1 && glpi('pull', { settings }).changes.length === 0, 'reenvio depois de confirmado não volta para a fila');
+
+now += 20 * 60000; ok(raw({ action: 'list', token: a.token, auto: true }).ok, 'atualização automática funciona'); now += 11 * 60000;
+ok(raw({ action: 'list', token: a.token }).expired, 'sessão parada cai em 30 minutos, mesmo com atualização automática');
+let c = login('27054', 'senha-da-um');
+for (let i = 0; i < 20; i++) { now += 25 * 60000; if (!raw({ action: 'list', token: c.token }).ok) break; }
+ok(raw({ action: 'list', token: c.token }).expired, 'sessão cai depois de 8 horas');
+c = login('27054', 'senha-da-um');
+glpi('push', { entity: school(1, '27054', 'senha-nova-um', { version: 'v2' }) });
+ok(raw({ action: 'list', token: c.token }).expired, 'trocar a senha derruba a sessão');
+c = login('27054', 'senha-nova-um'); raw({ action: 'logout', token: c.token });
+ok(raw({ action: 'list', token: c.token }).expired, 'sair encerra a sessão');
+
+for (let i = 0; i < 5; i++) login('27054', 'chute' + i);
+ok(/Muitas tentativas/.test(login('27054', 'senha-nova-um').error), '5 erros bloqueiam até a senha certa');
+ok(login('27066', 'senha-da-dois').ok, 'bloqueio de uma escola não afeta a outra');
+ok(glpi('pull', { settings }).events.some(e => /tentativas/.test(e.text)), 'bloqueio vai para o log do GLPI');
+now += 16 * 60000;
+ok(login('27054', 'senha-nova-um').ok, 'libera depois de 15 minutos');
+
+const g = over => { tokeninfo = over && { aud: CLIENT, iss: 'https://accounts.google.com', email: 'Escola1@educacao.sp.gov.br', email_verified: 'true', exp: now / 1000 + 300, name: 'Ana G', ...over }; return raw({ action: 'google', credential: 'jwt' }); };
+ok(!g(null).ok, 'Google: token inválido');
+ok(!g({ aud: 'outro' }).ok && !g({ iss: 'mal.com' }).ok && !g({ email_verified: 'false' }).ok && !g({ exp: now / 1000 - 1 }).ok, 'Google: outro aplicativo, emissor, e-mail não verificado ou vencido');
+ok(/não está liberado/.test(g({ email: 'x@gmail.com' }).error) && !g({ email: 'constructor' }).ok, 'Google: e-mail de fora');
+ok(g({}).school === 'EE 1', 'Google: e-mail cadastrado entra na escola certa');
+
+c = login('27066', 'senha-da-dois');
+glpi('push', { entity: { id: 2, active: false } });
+ok(raw({ action: 'list', token: c.token }).expired && !login('27066', 'senha-da-dois').ok, 'desativar a escola derruba e impede entrar');
+ok(Object.values(files).find(f => f.n === 'escola_2.json').c === 'null', 'desativar apaga os dados da escola no Drive');
+const id = Object.keys(files).find(k => files[k].n === 'saida.json'), old = ctx.DriveApp.getFileById;
+ctx.DriveApp.getFileById = k => { if (k === id) throw new Error('Drive fora'); return old(k); };
+ok(!glpi('pull', { settings }).ok, 'falha do Drive não vira fila vazia');
+console.log(n + ' testes passaram');

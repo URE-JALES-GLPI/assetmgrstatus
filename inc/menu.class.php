@@ -59,6 +59,15 @@ class PluginAssetmgrstatusMenu extends CommonGLPI
             'links' => ['search' => $base . '/reports.php'],
         ];
 
+        if (\GlpiPlugin\Assetmgrstatus\RemoteStatus::canManage()) {
+            $options['remote'] = [
+                'title' => 'Pedidos das escolas',
+                'page'  => $base . '/remote.php',
+                'icon'  => 'ti ti-school',
+                'links' => ['search' => $base . '/remote.php'],
+            ];
+        }
+
         return [
             'title'   => self::getMenuName(),
             'page'    => $base . '/maintenance.php',

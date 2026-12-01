@@ -278,6 +278,74 @@ function plugin_assetmgrstatus_schema(): bool
         ") or die($DB->error());
     }
 
+    // -------------------------------------------------------
+    // 10. página das escolas (Apps Script): configuração, logins, pedidos e log
+    // -------------------------------------------------------
+    $remote = [
+        'settings' => "
+            `url`              VARCHAR(255) NOT NULL DEFAULT '',
+            `secret_encrypted` TEXT DEFAULT NULL,
+            `client_id`        VARCHAR(255) NOT NULL DEFAULT '',
+            `status_map`       TEXT DEFAULT NULL,
+            `last_error`       VARCHAR(500) NOT NULL DEFAULT '',
+            `date_sync`        TIMESTAMP NULL DEFAULT NULL,
+            `date_push`        TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`)",
+        'logins' => "
+            `entities_id` INT {$sign} NOT NULL DEFAULT '0',
+            `cie`         VARCHAR(10)  NOT NULL DEFAULT '',
+            `emails`      TEXT DEFAULT NULL,
+            `salt`        VARCHAR(64)  NOT NULL DEFAULT '',
+            `hash`        VARCHAR(128) NOT NULL DEFAULT '',
+            `version`     VARCHAR(16)  NOT NULL DEFAULT '',
+            `is_active`   TINYINT      NOT NULL DEFAULT 0,
+            `pushed_sha`  VARCHAR(64)  NOT NULL DEFAULT '',
+            `date_push`   TIMESTAMP NULL DEFAULT NULL,
+            `date_mod`    TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `entities_id` (`entities_id`),
+            UNIQUE KEY `cie` (`cie`)",
+        'requests' => "
+            `uuid`          CHAR(32)     NOT NULL,
+            `entities_id`   INT {$sign}  NOT NULL DEFAULT '0',
+            `itemtype`      VARCHAR(100) NOT NULL DEFAULT '',
+            `items_id`      INT {$sign}  NOT NULL DEFAULT '0',
+            `item_name`     VARCHAR(255) NOT NULL DEFAULT '',
+            `base`          VARCHAR(24)  NOT NULL DEFAULT '',
+            `status_from`   VARCHAR(50)  NOT NULL DEFAULT '',
+            `status_to`     VARCHAR(50)  NOT NULL DEFAULT '',
+            `reason`        TEXT DEFAULT NULL,
+            `requester`     VARCHAR(255) NOT NULL DEFAULT '',
+            `via`           VARCHAR(255) NOT NULL DEFAULT '',
+            `state`         VARCHAR(20)  NOT NULL DEFAULT 'pending',
+            `note`          VARCHAR(500) NOT NULL DEFAULT '',
+            `users_id`      INT {$sign}  NOT NULL DEFAULT '0',
+            `date_request`  TIMESTAMP NULL DEFAULT NULL,
+            `date_creation` TIMESTAMP NULL DEFAULT NULL,
+            `date_decision` TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `uuid` (`uuid`),
+            KEY `state` (`state`),
+            KEY `entities_id` (`entities_id`),
+            KEY `items_id` (`items_id`)",
+        'logs' => "
+            `uuid`          CHAR(32) DEFAULT NULL,
+            `type`          VARCHAR(20)  NOT NULL DEFAULT '',
+            `message`       VARCHAR(500) NOT NULL DEFAULT '',
+            `users_id`      INT {$sign}  NOT NULL DEFAULT '0',
+            `date_creation` TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `uuid` (`uuid`),
+            KEY `date_creation` (`date_creation`)",
+    ];
+    foreach ($remote as $name => $columns) {
+        $table = 'glpi_plugin_assetmgrstatus_remote_' . $name;
+        if (!$DB->tableExists($table)) {
+            $DB->doQuery("CREATE TABLE `{$table}` (`id` INT {$sign} NOT NULL AUTO_INCREMENT, {$columns})
+                ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation}");
+        }
+    }
+
     return true;
 }
 
@@ -333,6 +401,13 @@ function plugin_assetmgrstatus_install(): bool
         error_log('[assetmgrstatus] cron install: ' . $e->getMessage());
     }
 
+    // Página das escolas: conversa com o Apps Script a cada minuto
+    CronTask::register('GlpiPlugin\Assetmgrstatus\RemoteStatus', 'syncRemote', MINUTE_TIMESTAMP, [
+        'state'   => CronTask::STATE_WAITING,
+        'mode'    => CronTask::MODE_EXTERNAL,
+        'comment' => 'AssetMgrStatus: página das escolas (Apps Script)',
+    ]);
+
     return true;
 }
 
@@ -356,6 +431,10 @@ function plugin_assetmgrstatus_uninstall(): bool
         'glpi_plugin_assetmgrstatus_tecnicos',
         'glpi_plugin_assetmgrstatus_assinatura_history',
         'glpi_plugin_assetmgrstatus_user_filters',
+        'glpi_plugin_assetmgrstatus_remote_settings',
+        'glpi_plugin_assetmgrstatus_remote_logins',
+        'glpi_plugin_assetmgrstatus_remote_requests',
+        'glpi_plugin_assetmgrstatus_remote_logs',
     ] as $table) {
         if ($DB->tableExists($table)) {
             $DB->doQuery("DROP TABLE `{$table}`");
@@ -366,6 +445,7 @@ function plugin_assetmgrstatus_uninstall(): bool
         if (class_exists('CronTask')) {
             $cron = new CronTask();
             $cron->deleteByCriteria(['itemtype' => 'GlpiPlugin\Assetmgrstatus\Transfer', 'name' => 'cleanupPdfs']);
+            $cron->deleteByCriteria(['itemtype' => 'GlpiPlugin\Assetmgrstatus\RemoteStatus', 'name' => 'syncRemote']);
         }
     } catch (\Throwable $e) {
         error_log('[assetmgrstatus] cron uninstall: ' . $e->getMessage());
