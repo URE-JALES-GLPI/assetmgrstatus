@@ -177,6 +177,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     } catch (Throwable $e) {
         $flash($e->getMessage(), ERROR);
     }
+    if (($_POST['back'] ?? '') === 'log') {
+        $tab = 'log';
+    }
     if ($passwords === []) {
         Html::redirect($base . '?tab=' . $tab);
         exit;
@@ -432,11 +435,37 @@ $form     = static function (string $action, string $class = '', string $extra =
     </div>
 
 <?php else: ?>
+    <?php
+    // O Log junta os eventos com as mudanças de status e transferências, que têm o Desfazer.
+    $entries = [];
+    foreach ($DB->request(['FROM' => RemoteStatus::LOGS, 'ORDER' => ['id DESC'], 'LIMIT' => 200]) as $r) {
+        $entries[] = ['at' => (string) $r['date_creation'], 'user' => (int) $r['users_id'], 'text' => (string) $r['message'], 'state' => '', 'note' => '', 'undo' => '', 'id' => 0,
+            'type' => ['page' => 'Página', 'login' => 'Login', 'config' => 'Configuração', 'sync' => 'Sincronização', 'error' => 'Erro'][$r['type']] ?? (string) $r['type']];
+    }
+    foreach ($DB->request(['FROM' => RemoteStatus::REQUESTS, 'ORDER' => ['id DESC'], 'LIMIT' => 200]) as $r) {
+        $entries[] = ['at' => (string) $r['date_creation'], 'user' => (int) $r['users_id'], 'type' => 'Status', 'state' => (string) $r['state'], 'note' => (string) $r['note'],
+            'text' => ($logins[(int) $r['entities_id']]['entity_name'] ?? '') . ': ' . ($r['item_name'] !== '' ? $r['item_name'] : 'máquina #' . $r['items_id'])
+                . ', ' . $r['status_from'] . ' → ' . $r['status_to'] . ' (pedido #' . $r['id'] . ', ' . $r['via'] . ')',
+            'undo' => RemoteStatus::canUndo($r) ? 'undo' : '', 'id' => (int) $r['id']];
+    }
+    foreach ($DB->request(['FROM' => RemoteMove::MOVES, 'ORDER' => ['id DESC'], 'LIMIT' => 100]) as $m) {
+        $items = array_column(RemoteMove::items((int) $m['id']), 'item_name');
+        $entries[] = ['at' => (string) $m['date_creation'], 'user' => (int) $m['users_id'], 'type' => 'Transferência', 'state' => (string) $m['state'], 'note' => (string) $m['note'],
+            'text' => ($logins[(int) $m['entities_id']]['entity_name'] ?? '') . ': ' . count($items) . ' para ' . (RemoteMove::KINDS[$m['kind']] ?? '?')
+                . ' (transferência #' . $m['id'] . ($m['person'] !== '' ? ', responsável ' . $m['person'] : '') . '): ' . implode(', ', array_slice($items, 0, 5)) . (count($items) > 5 ? '…' : ''),
+            'undo' => RemoteMove::canUndo($m) ? 'undo_move' : '', 'id' => (int) $m['id']];
+    }
+    usort($entries, static fn (array $a, array $b): int => strcmp($b['at'], $a['at']));
+    ?>
     <div class="amr-box amr-scroll"><table>
-        <tr><th>Quando</th><th>Tipo</th><th>O que aconteceu</th><th>Usuário</th></tr>
-        <?php foreach ($DB->request(['FROM' => RemoteStatus::LOGS, 'ORDER' => ['id DESC'], 'LIMIT' => 200]) as $r): ?>
-        <tr><td><?= $date($r['date_creation']) ?></td><td><?= $h(['page' => 'Página', 'login' => 'Login', 'config' => 'Configuração', 'sync' => 'Sincronização', 'error' => 'Erro'][$r['type']] ?? $r['type']) ?></td>
-            <td><?= $h($r['message']) ?></td><td><?= $r['users_id'] ? $h(getUserName((int) $r['users_id'])) : '—' ?></td></tr>
+        <tr><th>Quando</th><th>Tipo</th><th>O que aconteceu</th><th>Usuário</th><th></th></tr>
+        <?php foreach (array_slice($entries, 0, 200) as $e): ?>
+        <tr><td style="white-space:nowrap"><?= $date($e['at']) ?></td><td><?= $h($e['type']) ?></td>
+            <td><?= $h($e['text']) ?><?php if ($e['state'] !== ''): ?> <span class="amr-pill <?= $h($e['state']) ?>"><?= $h(RemoteStatus::STATES[$e['state']] ?? $e['state']) ?></span><?php endif; ?>
+                <?php if ($e['note'] !== ''): ?><br><small><?= $h($e['note']) ?></small><?php endif; ?></td>
+            <td><?= $e['user'] ? $h(getUserName($e['user'])) : '—' ?></td>
+            <td><?php if ($e['undo'] !== ''): ?><?= $form($e['undo'], '', 'onsubmit="return confirm(\'Desfazer esta mudança?\')"') ?><input type="hidden" name="id" value="<?= $e['id'] ?>"><input type="hidden" name="back" value="log">
+                <button class="btn btn-sm btn-outline-secondary" style="white-space:nowrap"><i class="ti ti-arrow-back-up"></i>&nbsp;Desfazer</button></form><?php endif; ?></td></tr>
         <?php endforeach; ?>
     </table></div>
 <?php endif; ?>
