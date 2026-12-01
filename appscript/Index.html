@@ -61,14 +61,13 @@ main{padding:16px 16px 120px;max-width:1360px;margin:0 auto}
 .list.rows{grid-template-columns:1fr;gap:0;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
 .list.rows .card{border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;padding:8px 14px;align-items:center}
 .list.rows .card:last-child{border-bottom:0}.list.rows .card.sel{background:var(--soft)}
-.card .ser:before{content:"Série "}.card .ser.none:before{content:""}
 .list.rows .foot{grid-column:auto;margin:0;flex-direction:column;align-items:flex-end;justify-content:center;gap:3px}.list.rows .foot .note{text-align:right}
 .head{display:flex;gap:6px;overflow-x:auto;padding:0 2px 12px;scrollbar-width:none}
 .head button{flex:none;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--muted);font-size:14px;font-weight:700;min-height:40px;padding:4px 12px;white-space:nowrap;text-align:left}
 .head button[aria-pressed=true]{color:var(--text);border-color:var(--pri)}.head i{font-style:normal;color:var(--pri);margin-left:5px}
 @media(min-width:861px){
 .list.rows .card,.head.rows{display:grid;grid-template-columns:22px 92px minmax(0,1.35fr) minmax(0,1.15fr) minmax(0,.85fr) minmax(0,1.1fr) 165px;gap:0 16px;padding:8px 14px;align-items:center}
-.list.rows .info{display:contents}.list.rows .card .num{justify-self:start;margin:0}.list.rows .card .ser:before{content:""}
+.list.rows .info{display:contents}.list.rows .card .num{justify-self:start;margin:0}
 .head.rows{padding:0 14px;background:var(--graybg);border:1px solid var(--line);border-bottom:0;border-radius:14px 14px 0 0;overflow:visible}
 .head.rows button{border:0;border-radius:6px;background:none;padding:4px 0;min-height:44px;overflow:hidden;text-overflow:ellipsis}.head.rows button:hover{color:var(--pri)}
 .head.rows button:first-child{grid-column:2}.head.rows button:last-child{text-align:right}
@@ -385,8 +384,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     };
     info.append(el('span', 'num' + (m.ident ? '' : ' none'), m.ident ? pad(m.ident) : '—'), el('b', '', model(m) || 'Sem nome'));
     info.append(el('div', 'sub', category(m)), el('div', 'sub', m.maker || ''));
-    var extra = m.control && m.control !== m.serial ? 'Controle ' + m.control : '';
-    info.append(el('div', 'sub ser' + (m.serial ? '' : ' none'), m.serial ? m.serial + (extra ? ' · ' + extra : '') : extra || 'Sem série'));
+    info.append(el('div', 'sub', m.serial || '—'));
     foot.append(el('span', 'pill ' + (TONES[m.status] || ''), m.status));
     if (wait) { foot.append(el('span', 'note', wait.state === 'sending' ? 'Enviando ao GLPI…' : wait.move ? 'Aguardando a URE aprovar' : 'Pedido: ' + wait.status)); }
     else if (m.locked) { foot.append(el('span', 'note', m.where || 'Em transferência')); }
@@ -419,7 +417,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   function away(list) {
     var nodes = [el('p', 'msg info', 'Quando o aparelho voltar, confirme aqui e diga como ele está.')].concat(list.map(function (m) {
       var box = el('div', 'req'), row = el('div', 'row'), left = el('div'), wait = data.pending[m.id];
-      left.append(el('b', '', (m.ident ? 'Nº ' + pad(m.ident) + ' · ' : '') + (m.name || 'Sem nome')), el('div', 'sub', [category(m), m.maker, m.serial && 'Série ' + m.serial].filter(Boolean).join(' · ')));
+      left.append(el('b', '', (m.ident ? 'Nº ' + pad(m.ident) + ' · ' : '') + (m.name || 'Sem nome')), el('div', 'sub', [category(m), m.maker, m.serial].filter(Boolean).join(' · ')));
       row.append(left);
       if (wait) { row.append(el('span', 'note', 'Enviando ao GLPI…')); }
       else {
@@ -623,7 +621,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     $('idSeq').hidden = list.length < 2; $('idStart').value = ''; say($('idMsg'), '');
     $('idList').replaceChildren.apply($('idList'), list.map(function (m) {
       var l = el('label'), t = el('span', '', m.name || 'Sem nome'), i = el('input');
-      t.append(el('small', '', [category(m), m.serial && 'Série ' + m.serial].filter(Boolean).join(' · ')));
+      t.append(el('small', '', [category(m), m.serial].filter(Boolean).join(' · ')));
       i.inputMode = 'numeric'; i.maxLength = 6; i.value = pad(m.ident); i.dataset.id = m.id; i.placeholder = 'Nº'; i.autocomplete = 'off';
       i.oninput = function () { i.value = i.value.replace(/\D/g, ''); };
       // Completa ao sair do campo, para não atrapalhar quem está digitando 10, 11...
