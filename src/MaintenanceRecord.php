@@ -398,6 +398,10 @@ class MaintenanceRecord extends CommonDBTM
         }
 
         // ---- ABA 1: Histórico Manutenção (código original) ----
+        $ident = RemoteIdent::number($itemtype, $items_id);
+        if ($ident > 0) {
+            echo '<div style="margin:4px 0 12px;font-weight:700;"><i class="ti ti-id-badge-2"></i> Identificação: ' . $ident . '</div>';
+        }
         $history    = self::getHistory($itemtype, $items_id, 100);
         $comp_list  = self::getComponents();
         $upload_url = $CFG_GLPI['root_doc'] . '/files/uploads/plugin_assetmgrstatus/';
@@ -527,7 +531,8 @@ class MaintenanceRecord extends CommonDBTM
                 $where['glpi_assets_assets.entities_id'] = $effective_entity;
             }
 
-            if ($search) $where[] = ['OR' => [['glpi_assets_assets.name' => ['LIKE', "%$search%"]], ['glpi_assets_assets.serial' => ['LIKE', "%$search%"]], ['glpi_assets_assets.otherserial' => ['LIKE', "%$search%"]]]];
+            if ($search) $where[] = ['OR' => [['glpi_assets_assets.name' => ['LIKE', "%$search%"]], ['glpi_assets_assets.serial' => ['LIKE', "%$search%"]], ['glpi_assets_assets.otherserial' => ['LIKE', "%$search%"]],
+                ...(ctype_digit(trim($search)) ? [['glpi_assets_assets.id' => RemoteIdent::idsFor((int) trim($search), $itemtype)]] : [])]];
 
             if ($status_filter) {
                 if ($status_filter === self::STATUS_ESTOQUE) {
@@ -623,7 +628,9 @@ class MaintenanceRecord extends CommonDBTM
             }
 
             $now_ts = time();
+            $idents = RemoteIdent::numbersSafe();
             foreach ($filtered as $row) {
+                $row['ident'] = $idents[$itemtype . '#' . $row['id']] ?? 0;
                 $last_date = $last_maintenance[(int)$row['id']] ?? null;
                 $days      = ($last_date === null) ? null : (int)(new \DateTime($last_date))->diff(new \DateTime())->days;
                 $row['alert_60days']           = ($days === null || $days > 60);

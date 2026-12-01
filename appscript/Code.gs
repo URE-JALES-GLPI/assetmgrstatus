@@ -77,6 +77,8 @@ function public_(body) {
       return list_(session_(body.token, body.auto === true));
     case 'change':
       return change_(session_(body.token), body);
+    case 'ident':
+      return ident_(session_(body.token), body);
     case 'transfer':
       return transfer_(session_(body.token), body);
     case 'password':
@@ -249,8 +251,10 @@ function list_(session) {
       });
     }
   });
+  var numbers = idents_(entity, outbox_());
+  entity.machines.forEach(function (m) { m.ident = numbers[m.id] || 0; });
   return {
-    ok: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
+    ok: true, idents: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
     google: session.via.indexOf('Google ') === 0, statuses: settings_().statuses || [],
     need_problems: settings_().need_problems || [], checklists: settings_().problems || {}, machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
   };
@@ -282,6 +286,72 @@ function busy_(entity, box, id) {
   return box.changes.some(function (c) { return c.entity === entity.id && c.id === id; })
     || box.moves.some(function (m) { return m.entity === entity.id && m.items.some(function (i) { return i.id === id; }); })
     || entity.requests.some(function (r) { return r.state === 'pending' && (r.id === id || (r.ids || []).indexOf(id) >= 0); });
+}
+
+/** Números que valem na escola, contando os que ainda estão a caminho do GLPI. */
+function idents_(entity, box) {
+  var numbers = {};
+  entity.machines.forEach(function (m) { numbers[m.id] = m.ident || 0; });
+  box.idents.forEach(function (b) {
+    if (b.entity === entity.id) {
+      b.items.forEach(function (i) { numbers[i.id] = i.number; });
+    }
+  });
+  return numbers;
+}
+
+/** Identificação: número que não se repete na escola. Vale tudo ou nada. */
+function ident_(session, body) {
+  var uuid = String(body.uuid || '');
+  var items = Array.isArray(body.items) ? body.items : [];
+  if (!/^[a-f0-9]{32}$/.test(uuid)) {
+    throw new Error('Pedido inválido.');
+  }
+  if (!items.length || items.length > MAX_ITEMS) {
+    throw new Error('Escolha de 1 a ' + MAX_ITEMS + ' máquinas por vez.');
+  }
+  return withLock_(function () {
+    var entity = fresh_(session);
+    var box = outbox_();
+    var repeated = box.idents.some(function (b) { return b.uuid === uuid; });
+    if (!repeated) {
+      var numbers = idents_(entity, box);
+      var chosen = {};
+      items.forEach(function (item) {
+        var id = Number(item && item.id);
+        var text = String(item && item.number !== undefined && item.number !== null ? item.number : '').trim();
+        if (numbers[id] === undefined || !entity.machines.some(function (m) { return m.id === id; })) {
+          throw new Error('Esta máquina não é da sua escola.');
+        }
+        if (text !== '' && !(/^[0-9]{1,6}$/.test(text) && Number(text) > 0)) {
+          throw new Error('Use só números, de 1 a 999999.');
+        }
+        chosen[id] = text === '' ? 0 : Number(text);
+      });
+      Object.keys(chosen).forEach(function (id) { numbers[id] = chosen[id]; });
+      var seen = {};
+      Object.keys(numbers).forEach(function (id) {
+        var n = numbers[id];
+        // Só reclama do que está sendo mudado agora.
+        if (n && seen[n] !== undefined && (chosen[id] !== undefined || chosen[seen[n]] !== undefined)) {
+          throw new Error('O número ' + n + ' já está em outra máquina da escola.');
+        }
+        seen[n] = id;
+      });
+      if (box.idents.length >= MAX_OUTBOX) {
+        throw new Error('Muitas mudanças esperando o GLPI. Tente mais tarde.');
+      }
+      box.idents.push({
+        uuid: uuid, entity: entity.id, by: session.name, via: session.via, at: new Date().toISOString(),
+        items: Object.keys(chosen).map(function (id) { return { id: Number(id), number: chosen[id] }; })
+      });
+      write_('saida.json', box);
+    }
+    var data = list_({ entity: entity, name: session.name, via: session.via });
+    data.done = items.length;
+    data.problems = [];
+    return data;
+  });
 }
 
 /** Transferir para a URE (espera aprovação) ou para a assistência técnica (vale na hora). */
@@ -553,7 +623,7 @@ function pull_(settings) {
     CacheService.getScriptCache().remove('config');
   }
   var box = outbox_();
-  return { ok: true, changes: box.changes.slice(0, 100), moves: box.moves.slice(0, 50), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
+  return { ok: true, changes: box.changes.slice(0, 100), moves: box.moves.slice(0, 50), idents: box.idents.slice(0, 50), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
 }
 
 function push_(entity) {
@@ -595,7 +665,7 @@ function ack_(uuids) {
   (Array.isArray(uuids) ? uuids : []).forEach(function (uuid) { done[uuid] = true; });
   var box = outbox_();
   var keep = function (row) { return !done[row.uuid]; };
-  write_('saida.json', { changes: box.changes.filter(keep), moves: box.moves.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep), decisions: box.decisions.filter(keep) });
+  write_('saida.json', { changes: box.changes.filter(keep), moves: box.moves.filter(keep), idents: box.idents.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep), decisions: box.decisions.filter(keep) });
   return { ok: true };
 }
 
@@ -627,7 +697,7 @@ function entity_(id) {
 
 function outbox_() {
   var box = read_('saida.json') || {};
-  return { changes: box.changes || [], moves: box.moves || [], events: box.events || [], passwords: box.passwords || [], decisions: box.decisions || [] };
+  return { changes: box.changes || [], moves: box.moves || [], idents: box.idents || [], events: box.events || [], passwords: box.passwords || [], decisions: box.decisions || [] };
 }
 
 /** Para o log do GLPI. Chamar sempre dentro de withLock_. */

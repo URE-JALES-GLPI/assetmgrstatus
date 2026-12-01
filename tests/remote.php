@@ -10,7 +10,11 @@ namespace {
     define('READ', 1);
     define('UPDATE', 2);
     class CommonGLPI {}
-    class CommonDBTM extends CommonGLPI {}
+    class CommonDBTM extends CommonGLPI
+    {
+        public $input = [];
+        public $fields = [];
+    }
     class GLPIKey
     {
         public function encrypt($v) { return strrev($v); }
@@ -20,6 +24,8 @@ namespace {
     {
         public static $user = 7;
         public static $rights = true;
+        public static $message = '';
+        public static function addMessageAfterRedirect($m, $a, $b) { self::$message = $m; }
         public static function haveRight($a, $b) { return self::$rights; }
         public static function getLoginUserID() { return self::$user; }
     }
@@ -66,6 +72,9 @@ namespace {
                 ($this->onInsert)($t, $v);
             }
             foreach ($this->t[$t] ?? [] as $r) {
+                if (str_ends_with($t, '_remote_idents') && $r['entities_id'] === $v['entities_id'] && $r['number'] === $v['number']) {
+                    throw new RuntimeException('Duplicate number');
+                }
                 if (($v['uuid'] ?? null) !== null && ($r['uuid'] ?? null) === $v['uuid']) {
                     throw new RuntimeException('Duplicate entry');
                 }
@@ -105,10 +114,13 @@ namespace {
     require __DIR__ . '/../src/MaintenanceRecord.php';
     require __DIR__ . '/../src/RemoteStatus.php';
     require __DIR__ . '/../src/RemoteMove.php';
+    require __DIR__ . '/../src/RemoteIdent.php';
+    define('ERROR', 2);
 }
 
 namespace Test {
 
+    use GlpiPlugin\Assetmgrstatus\RemoteIdent as I;
     use GlpiPlugin\Assetmgrstatus\RemoteMove as M;
     use GlpiPlugin\Assetmgrstatus\RemoteStatus as R;
 
@@ -176,7 +188,7 @@ namespace Test {
     $ok($l[0]['cie'] === '27054' && $l[0]['emails'] === 'um@educacao.sp.gov.br' && $l[0]['version'] !== $before[0]['version'], 'senha única mantém CIE e e-mails e derruba sessões');
 
     // Apps Script de mentira
-    $box = ['changes' => [], 'events' => [], 'passwords' => [], 'decisions' => [], 'moves' => []];
+    $box = ['changes' => [], 'events' => [], 'passwords' => [], 'decisions' => [], 'moves' => [], 'idents' => []];
     $adminData = null;
     $pushed = [];
     $fail = null;
@@ -196,7 +208,7 @@ namespace Test {
             $pushed[$b['entity']['id']] = $b['entity'];
         }
         if ($b['action'] === 'ack') {
-            foreach (['changes', 'events', 'passwords', 'decisions', 'moves'] as $k) {
+            foreach (['changes', 'events', 'passwords', 'decisions', 'moves', 'idents'] as $k) {
                 $box[$k] = array_values(array_filter($box[$k], fn ($c) => !in_array($c['uuid'], $b['uuids'], true)));
             }
         }
@@ -499,6 +511,66 @@ namespace Test {
     $ok($gm($u['uuid'])['state'] === 'applied' && count($cards) === 2 && $cards[1][3] === 7 && count($mails) === 2, 'aprovar pela página cria card e envia relatório');
     \Session::$user = 7;
     R::removeAdmin(7);
+    R::sync(true);
+
+    // Identificação
+    $DB->t['glpi_assets_customfielddefinitions'][] = ['id' => 60, 'system_name' => 'identificacao', 'assets_assetdefinitions_id' => 2, 'type' => 'StringType', 'itemtype' => ''];
+    $cf = static function (int $id) use ($DB): array {
+        return json_decode($DB->t['glpi_assets_assets'][array_search($id, array_column($DB->t['glpi_assets_assets'], 'id'), true)]['custom_fields'] ?? '[]', true);
+    };
+    $edit = static function (int $id, $v) use ($DB, $cf): void { $DB->update('glpi_assets_assets', ['custom_fields' => json_encode([60 => $v] + $cf($id))], ['id' => $id]); };
+    $num = static fn (int $id): int => I::number($TYPE, $id);
+    $id = static fn (int $ent, array $items): array => ['uuid' => bin2hex(random_bytes(16)), 'entity' => $ent, 'by' => 'Ana Souza', 'via' => 'CIE 27054',
+        'items' => array_map(fn ($i, $n) => ['id' => $i, 'number' => $n], array_keys($items), $items)];
+    $ok(I::parse('007') === 7 && I::parse('') === 0 && I::parse(null) === 0 && I::parse('0') === null && I::parse('1a') === null && I::parse('1234567') === null && I::parse([]) === null, 'número da identificação conferido');
+    $b = $id(1, [11 => 5, 13 => 6]);
+    $box['idents'] = [$b, $b];
+    R::sync();
+    $ok($num(11) === 5 && $num(13) === 6 && $cf(11)[60] === '5' && $cf(11)[5] === 'Notebook Multiplica' && $box['idents'] === [], 'identificação gravada no plugin e no campo do ativo, sem perder os outros campos');
+    $ok(array_column($pushed[1]['machines'], 'ident', 'id')[11] === 5, 'identificação volta para a página');
+    foreach (['repetida' => $id(1, [15 => 5]), 'repetida no pacote' => $id(1, [15 => 9, 16 => 9]), 'outra escola' => $id(1, [15 => 9, 21 => 10]), 'inválida' => $id(1, [15 => 'x']), 'escola sem login' => $id(0, [15 => 9]), 'vazia' => $id(1, [])] as $label => $x) {
+        $ok(I::ingest($x) === false && $num(15) === 0, 'identificação não aceita: ' . $label);
+    }
+    I::ingest($id(1, [11 => 6, 13 => 5]));
+    $ok($num(11) === 6 && $num(13) === 5 && $cf(11)[60] === '6', 'inverter números entre duas máquinas');
+    $DB->insert(I::TABLE, ['itemtype' => $TYPE, 'items_id' => 21, 'entities_id' => 2, 'number' => 6]);
+    $ok($num(21) === 6 && $num(11) === 6, 'escolas diferentes podem ter o mesmo número');
+    $edit(21, '6');
+    $edit(15, '20');
+    R::sync(true);
+    $ok($num(15) === 20, 'número digitado no ativo do GLPI vale no plugin e na página');
+    $edit(15, '6');
+    R::sync(true);
+    $ok($num(15) === 20 && $cf(15)[60] === '20', 'número repetido digitado no GLPI é desfeito');
+    $edit(15, 'abc');
+    R::sync(true);
+    $ok($num(15) === 20 && $cf(15)[60] === '20', 'texto digitado no GLPI é desfeito');
+    $edit(15, '');
+    R::sync(true);
+    $ok($num(15) === 0, 'limpar no GLPI libera o número');
+    $DB->update('glpi_assets_assets', ['entities_id' => 2], ['id' => 11]);
+    R::sync(true);
+    $ok($num(11) === 0 && $cf(11)[60] === '', 'máquina que muda para escola onde o número já existe fica sem número');
+    $DB->update('glpi_assets_assets', ['entities_id' => 1], ['id' => 11]);
+    $DB->update('glpi_assets_assets', ['is_deleted' => 1], ['id' => 13]);
+    R::sync(true);
+    $ok(!I::taken(1, 5, $TYPE, 99), 'excluir a máquina libera o número');
+    $DB->update('glpi_assets_assets', ['is_deleted' => 0], ['id' => 13]);
+    R::sync(true);
+    $item = new \CommonDBTM();
+    $item->fields = ['entities_id' => 1];
+    $item->input = ['name' => 'x', 'custom_identificacao' => '5'];
+    I::preUpdate($item, $TYPE, 16);
+    $ok(!isset($item->input['custom_identificacao']) && $item->input['name'] === 'x' && str_contains(\Session::$message, 'já está'), 'editar o ativo no GLPI não salva número repetido, mas salva o resto');
+    $item->input = ['custom_identificacao' => '0005'];
+    I::preUpdate($item, $TYPE, 13);
+    $ok($item->input['custom_identificacao'] === '5', 'editar mantendo o próprio número funciona');
+    $item->input = ['custom_identificacao' => 'PC-1'];
+    I::preUpdate($item, $TYPE, 16);
+    $ok(!isset($item->input['custom_identificacao']), 'editar no GLPI só aceita número');
+    I::ingest($id(1, [13 => '']));
+    $ok($num(13) === 0 && $cf(13)[60] === '', 'escola tira a identificação');
+    $DB->t['glpi_assets_customfielddefinitions'] = array_slice($DB->t['glpi_assets_customfielddefinitions'], 0, 1);
     R::sync(true);
 
 

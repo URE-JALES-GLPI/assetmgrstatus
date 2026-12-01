@@ -63,6 +63,9 @@ main{padding:16px 16px 120px;max-width:1360px;margin:0 auto}
 .list.rows .info{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.1fr) minmax(0,1fr);gap:0 18px;align-items:center}
 .list.rows .foot{grid-column:auto;margin:0;flex-direction:column;align-items:flex-end;justify-content:center;gap:3px}.list.rows .foot .note{text-align:right}
 @media(max-width:860px){.list.rows .card{grid-template-columns:auto minmax(0,1fr) auto}.list.rows .info{display:block}.list.rows .foot{flex-direction:column;align-items:flex-end;gap:6px}.list.rows .foot .btn{min-height:40px;padding:4px 10px;font-size:14px}.list.rows .foot .note{max-width:110px}}
+.num{display:inline-block;background:var(--soft);color:var(--text);border-radius:7px;padding:1px 8px;margin-right:8px;font-size:14px;font-weight:700;min-width:34px;text-align:center}.num.none{color:var(--muted);font-weight:500}
+.ids{display:grid;gap:8px;margin:12px 0;max-height:46vh;overflow:auto;padding:3px}.ids label{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:12px;align-items:center;font-size:15px}.ids small{display:block;color:var(--muted)}.ids input,.seq input{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:9px;min-height:44px;padding:6px 12px}.seq{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:12px;margin-top:12px}
+@media(max-width:520px){.action .wrap{flex-wrap:wrap}.action .wrap span{flex:1 0 100%!important}.action .btn{flex:1;padding:8px 8px;min-height:46px!important}}
 @media(max-width:360px){.list{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:start;box-shadow:var(--shadow)}
 .card.sel{border-color:var(--pri);box-shadow:0 0 0 1px var(--pri)}
@@ -141,7 +144,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   <main>
     <p class="msg" id="msg" role="status" hidden></p>
     <div id="viewM">
-      <div class="filters three"><input id="search" type="search" placeholder="Nome, nº de série ou controle" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
+      <div class="filters three"><input id="search" type="search" placeholder="Identificação, nome ou nº de série" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
       <div class="chips" id="chips"></div>
       <div class="list" id="list"></div>
       <button class="btn ghost more" id="more" hidden>Mostrar mais</button>
@@ -149,7 +152,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     <div id="viewT" hidden></div>
     <div id="viewR" hidden></div>
   </main>
-  <div class="action" id="action" hidden><div class="wrap"><span id="count"></span><button class="btn ghost" id="clear">Limpar</button><button class="btn ghost" style="min-height:48px" id="openMove">Transferir</button><button class="btn" id="openMany">Mudar status</button></div></div>
+  <div class="action" id="action" hidden><div class="wrap"><span id="count"></span><button class="btn ghost" id="clear">Limpar</button><button class="btn ghost" style="min-height:48px" id="openId">Identificar</button><button class="btn ghost" style="min-height:48px" id="openMove">Transferir</button><button class="btn" id="openMany">Mudar status</button></div></div>
 </section>
 
 <dialog id="dlg" aria-labelledby="dlgTitle"><form id="dlgForm">
@@ -159,6 +162,14 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   <p class="msg" id="dlgMsg" role="alert" hidden></p>
   <p class="note" id="dlgNote"></p>
   <div class="two"><button type="button" class="btn ghost" id="cancel">Cancelar</button><button class="btn" id="send">Salvar</button></div>
+</form></dialog>
+
+<dialog id="idDlg" aria-labelledby="idTitle"><form id="idForm">
+  <h2 id="idTitle">Identificação</h2><p class="note">Um número para cada máquina, sem repetir na escola. Deixe vazio para tirar.</p>
+  <div class="seq" id="idSeq"><input id="idStart" inputmode="numeric" maxlength="6" placeholder="Numerar em sequência a partir de…" aria-label="Número inicial da sequência"><button type="button" class="btn ghost" id="idFill">Preencher</button></div>
+  <div class="ids" id="idList"></div>
+  <p class="msg" id="idMsg" role="alert" hidden></p>
+  <div class="two"><button type="button" class="btn ghost" id="idCancel">Cancelar</button><button class="btn" id="idSend">Salvar</button></div>
 </form></dialog>
 
 <dialog id="pdlg" aria-labelledby="pTitle"><form id="pForm">
@@ -213,6 +224,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     token = ''; data = null; selected = {}; store(null); clearInterval(idle);
     if ($('dlg').open) { $('dlg').close(); }
     if ($('pdlg').open) { $('pdlg').close(); }
+    if ($('idDlg').open) { $('idDlg').close(); }
     $('panel').hidden = true; $('enter').hidden = false; $('fPass').value = '';
     say($('loginMsg'), text, 'info');
   }
@@ -227,7 +239,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   }
 
   async function refresh() {
-    if (document.hidden || $('dlg').open || $('pdlg').open || !token || !data) { return; }
+    if (document.hidden || $('dlg').open || $('pdlg').open || $('idDlg').open || !token || !data) { return; }
     try { update(await call({ action: 'list', token: token, auto: true })); } catch (e) { if (e.expired) { leave(e.message); } }
   }
 
@@ -260,7 +272,8 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     var words = plain($('search').value).split(/\s+/).filter(Boolean), type = $('type').value;
     return data.machines.filter(function (m) {
       var text = plain([m.name, m.serial, m.control, m.maker, m.type, category(m)].join(' '));
-      return (!type || m.type === type) && words.every(function (w) { return text.indexOf(w) >= 0; });
+      // Número digitado acha a identificação exata, além de série e nome.
+      return (!type || m.type === type) && words.every(function (w) { return String(m.ident || '') === w.replace(/^0+/, '') && !!m.ident || text.indexOf(w) >= 0; });
     });
   }
 
@@ -276,6 +289,8 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       return b;
     }));
     var rows = all.filter(function (m) { return !chip || (chip === '*' ? data.pending[m.id] : m.status === chip); });
+    var asked = $('search').value.trim().replace(/^0+/, '');
+    if (/^\d+$/.test(asked)) { rows.sort(function (a, b) { return (String(b.ident) === asked) - (String(a.ident) === asked); }); }
     $('list').replaceChildren.apply($('list'), rows.slice(0, shown).map(card));
     if (!rows.length) { $('list').append(el('div', 'empty', data.machines.length ? 'Nenhuma máquina com esse filtro.' : 'Nenhuma máquina cadastrada para esta escola.')); }
     $('more').hidden = rows.length <= shown;
@@ -297,7 +312,10 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     };
     // O nome cadastrado costuma terminar com a série, que já aparece ao lado.
     var tail = ' #' + m.serial, name = m.serial && m.name.length > tail.length && m.name.slice(-tail.length) === tail ? m.name.slice(0, -tail.length) : m.name;
-    info.append(el('b', '', name || 'Sem nome'), el('div', 'sub', [category(m), m.maker].filter(Boolean).join(' · ')));
+    var title = el('b');
+    if (data.idents) { title.append(el('span', 'num' + (m.ident ? '' : ' none'), m.ident ? String(m.ident) : '—')); }
+    title.append(name || 'Sem nome');
+    info.append(title, el('div', 'sub', [category(m), m.maker].filter(Boolean).join(' · ')));
     info.append(el('div', 'sub', [m.serial && 'Série ' + m.serial, m.control && m.control !== m.serial && 'Controle ' + m.control].filter(Boolean).join(' · ') || 'Sem número de série'));
     foot.append(el('span', 'pill ' + (TONES[m.status] || ''), m.status));
     if (wait) { foot.append(el('span', 'note', wait.state === 'sending' ? 'Enviando ao GLPI…' : wait.move ? 'Aguardando a URE aprovar' : 'Pedido: ' + wait.status)); }
@@ -310,6 +328,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     var n = Object.keys(selected).length;
     $('action').hidden = !n || $('viewM').hidden;
     $('count').textContent = n + (n === 1 ? ' máquina' : ' máquinas');
+    $('openId').hidden = !data.idents;
   }
 
   function requests() {
@@ -329,7 +348,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   function away(list) {
     var nodes = [el('p', 'msg info', 'Quando o aparelho voltar, confirme aqui e diga como ele está.')].concat(list.map(function (m) {
       var box = el('div', 'req'), row = el('div', 'row'), left = el('div'), wait = data.pending[m.id];
-      left.append(el('b', '', m.name || 'Sem nome'), el('div', 'sub', [category(m), m.maker, m.serial && 'Série ' + m.serial].filter(Boolean).join(' · ')));
+      left.append(el('b', '', (m.ident ? 'Nº ' + m.ident + ' · ' : '') + (m.name || 'Sem nome')), el('div', 'sub', [category(m), m.maker, m.serial && 'Série ' + m.serial].filter(Boolean).join(' · ')));
       row.append(left);
       if (wait) { row.append(el('span', 'note', 'Enviando ao GLPI…')); }
       else {
@@ -438,6 +457,50 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('cancel').onclick = function () { $('dlg').close(); };
   $('clear').onclick = function () { selected = {}; render(); };
   $('openMany').onclick = function () { ask(data.machines.filter(function (m) { return selected[m.id]; }), 'status'); };
+  $('openId').onclick = function () {
+    var list = data.machines.filter(function (m) { return selected[m.id]; });
+    if (list.length > 50) { say($('msg'), 'Escolha até 50 máquinas por vez.'); window.scrollTo(0, 0); return; }
+    moveId = newId();
+    $('idSeq').hidden = list.length < 2; $('idStart').value = ''; say($('idMsg'), '');
+    $('idList').replaceChildren.apply($('idList'), list.map(function (m) {
+      var l = el('label'), t = el('span', '', m.name || 'Sem nome'), i = el('input');
+      t.append(el('small', '', [category(m), m.serial && 'Série ' + m.serial].filter(Boolean).join(' · ')));
+      i.inputMode = 'numeric'; i.maxLength = 6; i.value = m.ident || ''; i.dataset.id = m.id; i.placeholder = 'Nº'; i.autocomplete = 'off';
+      i.oninput = function () { i.value = i.value.replace(/\D/g, ''); };
+      l.append(t, i); return l;
+    }));
+    $('idDlg').showModal();
+  };
+  /** Pula os números já usados por máquinas que não estão na seleção. */
+  $('idFill').onclick = function () {
+    var n = Number($('idStart').value), used = {}, inputs = document.querySelectorAll('#idList input');
+    if (!/^\d{1,6}$/.test($('idStart').value.trim()) || n < 1) { say($('idMsg'), 'Digite o número inicial.'); return; }
+    data.machines.forEach(function (m) { if (m.ident && !selected[m.id]) { used[m.ident] = true; } });
+    Array.prototype.forEach.call(inputs, function (i) { while (used[n]) { n++; } i.value = n <= 999999 ? n : ''; n++; });
+    say($('idMsg'), '');
+  };
+  $('idForm').onsubmit = async function (e) {
+    e.preventDefault();
+    var own = {}, other = {}, bad = '', items = Array.prototype.map.call(document.querySelectorAll('#idList input'), function (i) {
+      var v = i.value.replace(/^0+/, '');
+      if (v && own[v]) { bad = v; }
+      own[v] = true;
+      return { id: Number(i.dataset.id), number: v };
+    });
+    data.machines.forEach(function (m) { if (m.ident && !selected[m.id]) { other[m.ident] = true; } });
+    items.forEach(function (i) { if (i.number && other[i.number]) { bad = i.number; } });
+    if (bad) { say($('idMsg'), 'O número ' + bad + ' já está em outra máquina da escola.'); return; }
+    $('idSend').disabled = $('idCancel').disabled = true; say($('idMsg'), '');
+    try {
+      var answer = await call({ action: 'ident', token: token, uuid: moveId, items: items });
+      $('idDlg').close(); selected = {}; update(answer); say($('msg'), 'Identificação salva.', 'ok'); window.scrollTo(0, 0);
+    } catch (error) {
+      if (error.expired) { leave(error.message); } else { say($('idMsg'), error.message); }
+    }
+    $('idSend').disabled = $('idCancel').disabled = false;
+  };
+  $('idCancel').onclick = function () { $('idDlg').close(); };
+  $('idDlg').oncancel = function (e) { if ($('idSend').disabled) { e.preventDefault(); } };
   $('openMove').onclick = function () { ask(data.machines.filter(function (m) { return selected[m.id]; }), 'move'); };
   $('more').onclick = function () { shown += PAGE; render(); };
   $('search').oninput = $('type').onchange = function () { shown = PAGE; render(); };

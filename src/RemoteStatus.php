@@ -628,6 +628,7 @@ class RemoteStatus extends CommonGLPI
         $makers = self::names('glpi_manufacturers');
         $labels = MaintenanceRecord::getAssetTypes();
         $moves  = RemoteMove::openItems();
+        $idents = RemoteIdent::numbers();
         $result = [];
         foreach ($assets as $id => $asset) {
             $type     = $types[(int) $asset['assets_assetdefinitions_id']];
@@ -636,6 +637,7 @@ class RemoteStatus extends CommonGLPI
             $result[$id] = [
                 'id' => $id, 'entities_id' => (int) $asset['entities_id'], 'itemtype' => $itemtype,
                 'name' => (string) $asset['name'], 'serial' => (string) $asset['serial'],
+                'ident' => $idents[$itemtype . '#' . $id] ?? 0,
                 'control' => (string) $asset['otherserial'], 'type' => $labels[$type]['label'],
                 'maker' => $makers[(int) $asset['manufacturers_id']] ?? '',
                 'status' => self::sheetStatus($states[(int) $asset['states_id']] ?? ''),
@@ -1042,7 +1044,7 @@ class RemoteStatus extends CommonGLPI
         global $DB;
         $list = [];
         foreach ($machines as $m) {
-            $list[] = ['id' => $m['id'], 'name' => $m['name'], 'serial' => $m['serial'], 'control' => $m['control'],
+            $list[] = ['id' => $m['id'], 'name' => $m['name'], 'serial' => $m['serial'], 'control' => $m['control'], 'ident' => $m['ident'],
                 'type' => $m['type'], 'category' => $m['category'] ?? $m['type'], 'maker' => $m['maker'], 'status' => $m['status'], 'locked' => $m['locked'], 'base' => $m['base'],
                 'move' => $m['move'] === null ? '' : ($m['move']['status'] === 'waiting' ? 'waiting' : $m['move']['kind']),
                 'where' => $m['move'] === null ? ($m['transfer'] ? 'Em transferência' : '') : RemoteMove::where($m['move'])];
@@ -1119,6 +1121,12 @@ class RemoteStatus extends CommonGLPI
                     $ack[] = (string) ($change['uuid'] ?? '');
                 }
             }
+            foreach ((array) ($pull['idents'] ?? []) as $batch) {
+                if (is_array($batch)) {
+                    $result['received'] += RemoteIdent::ingest($batch) ? 1 : 0;
+                    $ack[] = (string) ($batch['uuid'] ?? '');
+                }
+            }
             foreach ((array) ($pull['moves'] ?? []) as $move) {
                 if (is_array($move)) {
                     $result['received'] += RemoteMove::ingest($move) ? 1 : 0;
@@ -1147,6 +1155,7 @@ class RemoteStatus extends CommonGLPI
                     self::resetPush();
                 }
                 RemoteMove::maintain();
+                RemoteIdent::reconcile(self::machines([]));
                 $result['pushed'] = self::push($start, $complete);
                 self::store(['date_push' => $complete ? date('Y-m-d H:i:s') : null]);
             }

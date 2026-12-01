@@ -360,6 +360,15 @@ function plugin_assetmgrstatus_schema(): bool
             UNIQUE KEY `uuid` (`uuid`),
             KEY `state` (`state`),
             KEY `entities_id` (`entities_id`)";
+    $remote['idents'] = "
+            `itemtype`    VARCHAR(100) NOT NULL DEFAULT '',
+            `items_id`    INT {$sign}  NOT NULL DEFAULT '0',
+            `entities_id` INT {$sign}  NOT NULL DEFAULT '0',
+            `number`      INT {$sign}  NOT NULL DEFAULT '0',
+            `date_mod`    TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `item` (`itemtype`, `items_id`),
+            UNIQUE KEY `school_number` (`entities_id`, `number`)";
     $remote['move_items'] = "
             `moves_id`    INT {$sign}  NOT NULL DEFAULT '0',
             `itemtype`    VARCHAR(100) NOT NULL DEFAULT '',
@@ -453,6 +462,9 @@ function plugin_assetmgrstatus_install(): bool
         error_log('[assetmgrstatus] cron install: ' . $e->getMessage());
     }
 
+    // Campo personalizado "Identificação" nos ativos
+    \GlpiPlugin\Assetmgrstatus\RemoteIdent::installField();
+
     // Página das escolas: conversa com o Apps Script a cada minuto
     CronTask::register('GlpiPlugin\Assetmgrstatus\RemoteStatus', 'syncRemote', MINUTE_TIMESTAMP, [
         'state'   => CronTask::STATE_WAITING,
@@ -489,6 +501,7 @@ function plugin_assetmgrstatus_uninstall(): bool
         'glpi_plugin_assetmgrstatus_remote_logs',
         'glpi_plugin_assetmgrstatus_remote_admins',
         'glpi_plugin_assetmgrstatus_remote_moves',
+        'glpi_plugin_assetmgrstatus_remote_idents',
         'glpi_plugin_assetmgrstatus_remote_move_items',
     ] as $table) {
         if ($DB->tableExists($table)) {
@@ -534,6 +547,11 @@ function plugin_assetmgrstatus_pre_item_update(\CommonDBTM $item): bool
     }
     if (!in_array($itemtype, $valid, true)) {
         return true;
+    }
+    try {
+        \GlpiPlugin\Assetmgrstatus\RemoteIdent::preUpdate($item, $itemtype, $items_id);
+    } catch (\Throwable $e) {
+        error_log('[assetmgrstatus] identificação: ' . $e->getMessage());
     }
 
     try {
