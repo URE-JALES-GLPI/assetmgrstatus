@@ -50,8 +50,8 @@ main{padding:16px 16px 120px;max-width:1360px;margin:0 auto}
 .chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:99px;padding:7px 14px;font-size:14px;font-weight:600}
 .chip[aria-pressed=true]{background:var(--pri);border-color:var(--pri);color:var(--on)}
 .list{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(310px,1fr))}
-.filters.three{grid-template-columns:minmax(180px,1fr) minmax(150px,210px) minmax(190px,250px) auto}
-@media(max-width:860px){.filters.three{grid-template-columns:1fr 1fr}}
+.filters.three{grid-template-columns:minmax(180px,1fr) minmax(150px,210px) auto}
+@media(max-width:860px){.filters.three{grid-template-columns:1fr auto}.filters.three input{grid-column:1/-1}}
 .checks{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin:0 0 14px;max-height:38vh;overflow:auto;padding:2px}
 .checks label{display:flex;gap:9px;align-items:center;min-height:40px;font-size:15px;line-height:1.25}.checks input{width:20px;height:20px;margin:0;flex:none;accent-color:var(--pri)}
 .checks b{grid-column:1/-1;font-size:14px;margin-top:2px}@media(max-width:420px){.checks{grid-template-columns:1fr}}
@@ -59,11 +59,22 @@ main{padding:16px 16px 120px;max-width:1360px;margin:0 auto}
 .seg button{flex:1;border:0;background:none;min-height:44px;padding:6px 16px;font-weight:600;color:var(--muted)}
 .seg button[aria-pressed=true]{background:var(--pri);color:var(--on)}.seg button:focus-visible{outline-offset:-3px}
 .list.rows{grid-template-columns:1fr;gap:0;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
-.list.rows .card{border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;padding:8px 14px;grid-template-columns:auto minmax(0,1fr) 190px;align-items:center}
+.list.rows .card{border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;padding:8px 14px;align-items:center}
 .list.rows .card:last-child{border-bottom:0}.list.rows .card.sel{background:var(--soft)}
-.list.rows .info{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.1fr) minmax(0,1fr);gap:0 18px;align-items:center}
+.card .ser:before{content:"Série "}.card .ser.none:before{content:""}
 .list.rows .foot{grid-column:auto;margin:0;flex-direction:column;align-items:flex-end;justify-content:center;gap:3px}.list.rows .foot .note{text-align:right}
-@media(max-width:860px){.list.rows .card{grid-template-columns:auto minmax(0,1fr) auto}.list.rows .info{display:block}.list.rows .foot{flex-direction:column;align-items:flex-end;gap:6px}.list.rows .foot .btn{min-height:40px;padding:4px 10px;font-size:14px}.list.rows .foot .note{max-width:110px}}
+.head{display:flex;gap:6px;overflow-x:auto;padding:0 2px 12px;scrollbar-width:none}
+.head button{flex:none;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--muted);font-size:14px;font-weight:700;min-height:40px;padding:4px 12px;white-space:nowrap;text-align:left}
+.head button[aria-pressed=true]{color:var(--text);border-color:var(--pri)}.head i{font-style:normal;color:var(--pri);margin-left:5px}
+@media(min-width:861px){
+.list.rows .card,.head.rows{display:grid;grid-template-columns:22px 92px minmax(0,1.35fr) minmax(0,1.15fr) minmax(0,.85fr) minmax(0,1.1fr) 165px;gap:0 16px;padding:8px 14px;align-items:center}
+.list.rows .info{display:contents}.list.rows .card .num{justify-self:start;margin:0}.list.rows .card .ser:before{content:""}
+.head.rows{padding:0 14px;background:var(--graybg);border:1px solid var(--line);border-bottom:0;border-radius:14px 14px 0 0;overflow:visible}
+.head.rows button{border:0;border-radius:6px;background:none;padding:4px 0;min-height:44px;overflow:hidden;text-overflow:ellipsis}.head.rows button:hover{color:var(--pri)}
+.head.rows button:first-child{grid-column:2}.head.rows button:last-child{text-align:right}
+.head.rows+.list.rows{border-radius:0 0 14px 14px}
+}
+@media(max-width:860px){.list.rows .card{grid-template-columns:auto minmax(0,1fr) auto}.list.rows .foot{flex-direction:column;align-items:flex-end;gap:6px}.list.rows .foot .btn{min-height:40px;padding:4px 10px;font-size:14px}.list.rows .foot .note{max-width:110px}}
 .num{display:inline-block;background:var(--soft);color:var(--text);border-radius:7px;padding:1px 8px;margin-right:8px;font-size:14px;font-weight:700;min-width:34px;text-align:center}.num.none{color:var(--muted);font-weight:500}
 .ids{display:grid;gap:8px;margin:12px 0;max-height:46vh;overflow:auto;padding:3px}.ids label{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:12px;align-items:center;font-size:15px}.ids small{display:block;color:var(--muted)}.ids input,.seq input{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:9px;min-height:44px;padding:6px 12px}.seq{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:12px;margin-top:12px}
 @media(max-width:520px){.action .wrap{flex-wrap:wrap}.action .wrap span{flex:1 0 100%!important}.action .btn{flex:1;padding:8px 8px;min-height:46px!important}}
@@ -151,8 +162,9 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   <main>
     <p class="msg" id="msg" role="status" hidden></p>
     <div id="viewM">
-      <div class="filters three"><input id="search" type="search" placeholder="Identificação, nome ou nº de série" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><select id="sort" aria-label="Ordenar por"><option value="name">Ordenar: Nome</option><option value="ident">Ordenar: Identificação</option><option value="identDesc">Ordenar: Identificação (maior)</option><option value="type">Ordenar: Tipo e categoria</option><option value="status">Ordenar: Status</option><option value="serial">Ordenar: Nº de série</option></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
+      <div class="filters three"><input id="search" type="search" placeholder="Identificação, nome ou nº de série" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
       <div class="chips" id="chips"></div>
+      <div class="head" id="head" role="group" aria-label="Ordenar por"></div>
       <div class="list" id="list"></div>
       <button class="btn ghost more" id="more" hidden>Mostrar mais</button>
     </div>
@@ -307,7 +319,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       return b;
     }));
     var rows = all.filter(function (m) { return !chip || (chip === '*' ? data.pending[m.id] : m.status === chip); });
-    sortRows(rows);
+    header(); sortRows(rows);
     var asked = $('search').value.trim().replace(/^0+/, '');
     if (/^\d+$/.test(asked)) { rows.sort(function (a, b) { return (String(b.ident) === asked) - (String(a.ident) === asked); }); }
     $('list').replaceChildren.apply($('list'), rows.slice(0, shown).map(card));
@@ -320,21 +332,46 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     requests(); bar();
   }
 
-  /** Empate sempre cai em identificação, nome e série. Sem identificação vai para o fim. */
+  var COLUMNS = [['ident', 'Identif.'], ['name', 'Modelo'], ['category', 'Categoria'], ['maker', 'Marca'], ['serial', 'Nº de série'], ['status', 'Status']];
+  var sort = { key: 'name', down: false };
+  try {
+    var savedSort = (localStorage.getItem('amsSortBy') || '').split(':');
+    if (COLUMNS.some(function (c) { return c[0] === savedSort[0]; })) { sort = { key: savedSort[0], down: savedSort[1] === 'down' }; }
+  } catch (e) { /* fica por modelo */ }
+
+  /** Nome sem a série no fim, que já tem coluna própria. */
+  function model(m) {
+    var tail = ' #' + m.serial, name = m.name || '';
+    return m.serial && name.length > tail.length && name.slice(-tail.length) === tail ? name.slice(0, -tail.length) : name;
+  }
+
+  /** Vazio vai para o fim nos dois sentidos. Empate: modelo, identificação e série. */
   function sortRows(rows) {
-    var how = $('sort').value, none = 1e9;
-    var text = function (a, b) { return String(a || '').localeCompare(String(b || ''), 'pt-BR', { numeric: true, sensitivity: 'base' }); };
-    var ident = function (a, b) { return (a.ident || none) - (b.ident || none); };
-    var rest = function (a, b) { return text(a.name, b.name) || text(a.serial, b.serial); };
-    var by = {
-      name: rest,
-      ident: ident,
-      identDesc: function (a, b) { return (b.ident || 0) - (a.ident || 0); },
-      type: function (a, b) { return text(a.type, b.type) || text(category(a), category(b)) || ident(a, b); },
-      status: function (a, b) { return text(a.status, b.status) || ident(a, b); },
-      serial: function (a, b) { return !a.serial - !b.serial || text(a.serial, b.serial); }
-    }[how] || rest;
-    rows.sort(function (a, b) { return by(a, b) || rest(a, b); });
+    var get = { ident: function (m) { return m.ident || ''; }, name: model, category: category, maker: function (m) { return m.maker; },
+      serial: function (m) { return m.serial; }, status: function (m) { return m.status; } };
+    var compare = function (a, b, key) {
+      var x = get[key](a) || '', y = get[key](b) || '';
+      if (x === '' || y === '') { return (x === '') - (y === ''); }
+      var r = key === 'ident' ? x - y : String(x).localeCompare(String(y), 'pt-BR', { numeric: true, sensitivity: 'base' });
+      return key === sort.key && sort.down ? -r : r;
+    };
+    rows.sort(function (a, b) { return compare(a, b, sort.key) || compare(a, b, 'name') || compare(a, b, 'ident') || compare(a, b, 'serial'); });
+  }
+
+  /** Títulos das colunas: clicar ordena, clicar de novo inverte. */
+  function header() {
+    $('head').replaceChildren.apply($('head'), COLUMNS.map(function (c) {
+      var b = el('button', '', c[1]), on = sort.key === c[0];
+      b.type = 'button'; b.setAttribute('aria-pressed', on);
+      b.title = 'Ordenar por ' + (c[0] === 'ident' ? 'Identificação' : c[1]);
+      if (on) { b.append(el('i', '', sort.down ? '▼' : '▲')); b.setAttribute('aria-label', b.title + (sort.down ? ', decrescente' : ', crescente')); }
+      b.onclick = function () {
+        sort = { key: c[0], down: on && !sort.down };
+        try { localStorage.setItem('amsSortBy', sort.key + (sort.down ? ':down' : ':up')); } catch (e) { /* vale só agora */ }
+        shown = PAGE; render();
+      };
+      return b;
+    }));
   }
 
   function card(m) {
@@ -346,13 +383,10 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       if (box.checked) { selected[m.id] = true; } else { delete selected[m.id]; }
       c.classList.toggle('sel', box.checked); bar();
     };
-    // O nome cadastrado costuma terminar com a série, que já aparece ao lado.
-    var tail = ' #' + m.serial, name = m.serial && m.name.length > tail.length && m.name.slice(-tail.length) === tail ? m.name.slice(0, -tail.length) : m.name;
-    var title = el('b');
-    if (data.idents) { title.append(el('span', 'num' + (m.ident ? '' : ' none'), m.ident ? pad(m.ident) : '—')); }
-    title.append(name || 'Sem nome');
-    info.append(title, el('div', 'sub', [category(m), m.maker].filter(Boolean).join(' · ')));
-    info.append(el('div', 'sub', [m.serial && 'Série ' + m.serial, m.control && m.control !== m.serial && 'Controle ' + m.control].filter(Boolean).join(' · ') || 'Sem número de série'));
+    info.append(el('span', 'num' + (m.ident ? '' : ' none'), m.ident ? pad(m.ident) : '—'), el('b', '', model(m) || 'Sem nome'));
+    info.append(el('div', 'sub', category(m)), el('div', 'sub', m.maker || ''));
+    var extra = m.control && m.control !== m.serial ? 'Controle ' + m.control : '';
+    info.append(el('div', 'sub ser' + (m.serial ? '' : ' none'), m.serial ? m.serial + (extra ? ' · ' + extra : '') : extra || 'Sem série'));
     foot.append(el('span', 'pill ' + (TONES[m.status] || ''), m.status));
     if (wait) { foot.append(el('span', 'note', wait.state === 'sending' ? 'Enviando ao GLPI…' : wait.move ? 'Aguardando a URE aprovar' : 'Pedido: ' + wait.status)); }
     else if (m.locked) { foot.append(el('span', 'note', m.where || 'Em transferência')); }
@@ -630,19 +664,13 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('idDlg').oncancel = function (e) { if ($('idSend').disabled) { e.preventDefault(); } };
   $('openMove').onclick = function () { ask(data.machines.filter(function (m) { return selected[m.id]; }), 'move'); };
   $('more').onclick = function () { shown += PAGE; render(); };
-  $('sort').onchange = function () {
-    try { localStorage.setItem('amsSort', $('sort').value); } catch (e) { /* vale só agora */ }
-    shown = PAGE; render();
-  };
-  try { $('sort').value = localStorage.getItem('amsSort') || 'name'; } catch (e) { /* fica em Nome */ }
-  if (!$('sort').value) { $('sort').value = 'name'; }
   $('search').oninput = $('type').onchange = function () { shown = PAGE; render(); };
   $('tabM').onclick = function () { tab('M'); };
   $('tabT').onclick = function () { tab('T'); };
   $('tabR').onclick = function () { tab('R'); };
   // Lista é o padrão; a escolha fica guardada neste aparelho.
   function view(rows) {
-    $('list').classList.toggle('rows', rows);
+    $('list').classList.toggle('rows', rows); $('head').classList.toggle('rows', rows);
     $('vGrid').setAttribute('aria-pressed', !rows); $('vRows').setAttribute('aria-pressed', rows);
   }
   function choose(rows) {
