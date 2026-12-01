@@ -66,8 +66,8 @@ main{padding:16px 16px 120px;max-width:1360px;margin:0 auto}
 .head button{flex:none;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--muted);font-size:14px;font-weight:700;min-height:40px;padding:4px 12px;white-space:nowrap;text-align:left}
 .head button[aria-pressed=true]{color:var(--text);border-color:var(--pri)}.head i{font-style:normal;color:var(--pri);margin-left:5px}
 @media(min-width:861px){
-.list.rows .card,.head.rows{display:grid;grid-template-columns:22px 92px minmax(0,1.35fr) minmax(0,1.15fr) minmax(0,.85fr) minmax(0,1.1fr) 165px;gap:0 16px;padding:8px 14px;align-items:center}
-.list.rows .info{display:contents}.list.rows .card .num{justify-self:start;margin:0}
+.list.rows .card,.head.rows{display:grid;grid-template-columns:22px 92px minmax(0,.85fr) minmax(0,1.35fr) minmax(0,1.15fr) minmax(0,1.1fr) 165px;gap:0 16px;padding:8px 14px;align-items:center}
+.list.rows .info{display:contents}.list.rows .num{order:1}.list.rows .maker{order:2}.list.rows .info b{order:3}.list.rows .cat{order:4}.list.rows .ser{order:5}.list.rows .foot{order:6}.list.rows .card .num{justify-self:start;margin:0}
 .head.rows{padding:0 14px;background:var(--graybg);border:1px solid var(--line);border-bottom:0;border-radius:14px 14px 0 0;overflow:visible}
 .head.rows button{border:0;border-radius:6px;background:none;padding:4px 0;min-height:44px;overflow:hidden;text-overflow:ellipsis}.head.rows button:hover{color:var(--pri)}
 .head.rows button:first-child{grid-column:2}.head.rows button:last-child{text-align:right}
@@ -331,7 +331,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     requests(); bar();
   }
 
-  var COLUMNS = [['ident', 'Identif.'], ['name', 'Modelo'], ['category', 'Categoria'], ['maker', 'Marca'], ['serial', 'Nº de série'], ['status', 'Status']];
+  var COLUMNS = [['ident', 'Identif.'], ['maker', 'Marca'], ['name', 'Modelo'], ['category', 'Categoria'], ['serial', 'Nº de série'], ['status', 'Status']];
   var sort = { key: 'name', down: false };
   try {
     var savedSort = (localStorage.getItem('amsSortBy') || '').split(':');
@@ -383,8 +383,8 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       c.classList.toggle('sel', box.checked); bar();
     };
     info.append(el('span', 'num' + (m.ident ? '' : ' none'), m.ident ? pad(m.ident) : '—'), el('b', '', model(m) || 'Sem nome'));
-    info.append(el('div', 'sub', category(m)), el('div', 'sub', m.maker || ''));
-    info.append(el('div', 'sub', m.serial || '—'));
+    info.append(el('div', 'sub cat', category(m)), el('div', 'sub maker', m.maker || ''));
+    info.append(el('div', 'sub ser', m.serial || '—'));
     foot.append(el('span', 'pill ' + (TONES[m.status] || ''), m.status));
     if (wait) { foot.append(el('span', 'note', wait.state === 'sending' ? 'Enviando ao GLPI…' : wait.move ? 'Aguardando a URE aprovar' : 'Pedido: ' + wait.status)); }
     else if (m.locked) { foot.append(el('span', 'note', m.where || 'Em transferência')); }
