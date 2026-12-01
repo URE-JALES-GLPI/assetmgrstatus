@@ -50,7 +50,8 @@ main{padding:16px 16px 120px;max-width:1360px;margin:0 auto}
 .chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:99px;padding:7px 14px;font-size:14px;font-weight:600}
 .chip[aria-pressed=true]{background:var(--pri);border-color:var(--pri);color:var(--on)}
 .list{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(310px,1fr))}
-.filters.three{grid-template-columns:minmax(180px,1fr) minmax(150px,220px) auto}
+.filters.three{grid-template-columns:minmax(180px,1fr) minmax(150px,210px) minmax(190px,250px) auto}
+@media(max-width:860px){.filters.three{grid-template-columns:1fr 1fr}}
 .checks{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin:0 0 14px;max-height:38vh;overflow:auto;padding:2px}
 .checks label{display:flex;gap:9px;align-items:center;min-height:40px;font-size:15px;line-height:1.25}.checks input{width:20px;height:20px;margin:0;flex:none;accent-color:var(--pri)}
 .checks b{grid-column:1/-1;font-size:14px;margin-top:2px}@media(max-width:420px){.checks{grid-template-columns:1fr}}
@@ -144,7 +145,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   <main>
     <p class="msg" id="msg" role="status" hidden></p>
     <div id="viewM">
-      <div class="filters three"><input id="search" type="search" placeholder="Identificação, nome ou nº de série" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
+      <div class="filters three"><input id="search" type="search" placeholder="Identificação, nome ou nº de série" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><select id="sort" aria-label="Ordenar por"><option value="name">Ordenar: Nome</option><option value="ident">Ordenar: Identificação</option><option value="identDesc">Ordenar: Identificação (maior)</option><option value="type">Ordenar: Tipo e categoria</option><option value="status">Ordenar: Status</option><option value="serial">Ordenar: Nº de série</option></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
       <div class="chips" id="chips"></div>
       <div class="list" id="list"></div>
       <button class="btn ghost more" id="more" hidden>Mostrar mais</button>
@@ -259,6 +260,9 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     render();
   }
 
+  /** De 1 a 9 com zero na frente: 01, 02... */
+  function pad(v) { var n = String(v || '').replace(/^0+/, ''); return n.length === 1 ? '0' + n : n; }
+
   // Dados enviados antes da categoria existir continuam funcionando com o tipo.
   function category(m) { return m.category || m.type; }
   function fill(select, label, values) {
@@ -289,6 +293,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       return b;
     }));
     var rows = all.filter(function (m) { return !chip || (chip === '*' ? data.pending[m.id] : m.status === chip); });
+    sortRows(rows);
     var asked = $('search').value.trim().replace(/^0+/, '');
     if (/^\d+$/.test(asked)) { rows.sort(function (a, b) { return (String(b.ident) === asked) - (String(a.ident) === asked); }); }
     $('list').replaceChildren.apply($('list'), rows.slice(0, shown).map(card));
@@ -299,6 +304,23 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     if (!tech.length && !$('viewT').hidden) { tab('M'); }
     away(tech);
     requests(); bar();
+  }
+
+  /** Empate sempre cai em identificação, nome e série. Sem identificação vai para o fim. */
+  function sortRows(rows) {
+    var how = $('sort').value, none = 1e9;
+    var text = function (a, b) { return String(a || '').localeCompare(String(b || ''), 'pt-BR', { numeric: true, sensitivity: 'base' }); };
+    var ident = function (a, b) { return (a.ident || none) - (b.ident || none); };
+    var rest = function (a, b) { return text(a.name, b.name) || text(a.serial, b.serial); };
+    var by = {
+      name: rest,
+      ident: ident,
+      identDesc: function (a, b) { return (b.ident || 0) - (a.ident || 0); },
+      type: function (a, b) { return text(a.type, b.type) || text(category(a), category(b)) || ident(a, b); },
+      status: function (a, b) { return text(a.status, b.status) || ident(a, b); },
+      serial: function (a, b) { return !a.serial - !b.serial || text(a.serial, b.serial); }
+    }[how] || rest;
+    rows.sort(function (a, b) { return by(a, b) || rest(a, b); });
   }
 
   function card(m) {
@@ -313,7 +335,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     // O nome cadastrado costuma terminar com a série, que já aparece ao lado.
     var tail = ' #' + m.serial, name = m.serial && m.name.length > tail.length && m.name.slice(-tail.length) === tail ? m.name.slice(0, -tail.length) : m.name;
     var title = el('b');
-    if (data.idents) { title.append(el('span', 'num' + (m.ident ? '' : ' none'), m.ident ? String(m.ident) : '—')); }
+    if (data.idents) { title.append(el('span', 'num' + (m.ident ? '' : ' none'), m.ident ? pad(m.ident) : '—')); }
     title.append(name || 'Sem nome');
     info.append(title, el('div', 'sub', [category(m), m.maker].filter(Boolean).join(' · ')));
     info.append(el('div', 'sub', [m.serial && 'Série ' + m.serial, m.control && m.control !== m.serial && 'Controle ' + m.control].filter(Boolean).join(' · ') || 'Sem número de série'));
@@ -348,7 +370,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   function away(list) {
     var nodes = [el('p', 'msg info', 'Quando o aparelho voltar, confirme aqui e diga como ele está.')].concat(list.map(function (m) {
       var box = el('div', 'req'), row = el('div', 'row'), left = el('div'), wait = data.pending[m.id];
-      left.append(el('b', '', (m.ident ? 'Nº ' + m.ident + ' · ' : '') + (m.name || 'Sem nome')), el('div', 'sub', [category(m), m.maker, m.serial && 'Série ' + m.serial].filter(Boolean).join(' · ')));
+      left.append(el('b', '', (m.ident ? 'Nº ' + pad(m.ident) + ' · ' : '') + (m.name || 'Sem nome')), el('div', 'sub', [category(m), m.maker, m.serial && 'Série ' + m.serial].filter(Boolean).join(' · ')));
       row.append(left);
       if (wait) { row.append(el('span', 'note', 'Enviando ao GLPI…')); }
       else {
@@ -460,13 +482,16 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('openId').onclick = function () {
     var list = data.machines.filter(function (m) { return selected[m.id]; });
     if (list.length > 50) { say($('msg'), 'Escolha até 50 máquinas por vez.'); window.scrollTo(0, 0); return; }
+    sortRows(list);
     moveId = newId();
     $('idSeq').hidden = list.length < 2; $('idStart').value = ''; say($('idMsg'), '');
     $('idList').replaceChildren.apply($('idList'), list.map(function (m) {
       var l = el('label'), t = el('span', '', m.name || 'Sem nome'), i = el('input');
       t.append(el('small', '', [category(m), m.serial && 'Série ' + m.serial].filter(Boolean).join(' · ')));
-      i.inputMode = 'numeric'; i.maxLength = 6; i.value = m.ident || ''; i.dataset.id = m.id; i.placeholder = 'Nº'; i.autocomplete = 'off';
+      i.inputMode = 'numeric'; i.maxLength = 6; i.value = pad(m.ident); i.dataset.id = m.id; i.placeholder = 'Nº'; i.autocomplete = 'off';
       i.oninput = function () { i.value = i.value.replace(/\D/g, ''); };
+      // Completa ao sair do campo, para não atrapalhar quem está digitando 10, 11...
+      i.onblur = function () { i.value = pad(i.value); };
       l.append(t, i); return l;
     }));
     $('idDlg').showModal();
@@ -476,7 +501,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     var n = Number($('idStart').value), used = {}, inputs = document.querySelectorAll('#idList input');
     if (!/^\d{1,6}$/.test($('idStart').value.trim()) || n < 1) { say($('idMsg'), 'Digite o número inicial.'); return; }
     data.machines.forEach(function (m) { if (m.ident && !selected[m.id]) { used[m.ident] = true; } });
-    Array.prototype.forEach.call(inputs, function (i) { while (used[n]) { n++; } i.value = n <= 999999 ? n : ''; n++; });
+    Array.prototype.forEach.call(inputs, function (i) { while (used[n]) { n++; } i.value = n <= 999999 ? pad(n) : ''; n++; });
     say($('idMsg'), '');
   };
   $('idForm').onsubmit = async function (e) {
@@ -489,7 +514,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     });
     data.machines.forEach(function (m) { if (m.ident && !selected[m.id]) { other[m.ident] = true; } });
     items.forEach(function (i) { if (i.number && other[i.number]) { bad = i.number; } });
-    if (bad) { say($('idMsg'), 'O número ' + bad + ' já está em outra máquina da escola.'); return; }
+    if (bad) { say($('idMsg'), 'O número ' + pad(bad) + ' já está em outra máquina da escola.'); return; }
     $('idSend').disabled = $('idCancel').disabled = true; say($('idMsg'), '');
     try {
       var answer = await call({ action: 'ident', token: token, uuid: moveId, items: items });
@@ -503,6 +528,12 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('idDlg').oncancel = function (e) { if ($('idSend').disabled) { e.preventDefault(); } };
   $('openMove').onclick = function () { ask(data.machines.filter(function (m) { return selected[m.id]; }), 'move'); };
   $('more').onclick = function () { shown += PAGE; render(); };
+  $('sort').onchange = function () {
+    try { localStorage.setItem('amsSort', $('sort').value); } catch (e) { /* vale só agora */ }
+    shown = PAGE; render();
+  };
+  try { $('sort').value = localStorage.getItem('amsSort') || 'name'; } catch (e) { /* fica em Nome */ }
+  if (!$('sort').value) { $('sort').value = 'name'; }
   $('search').oninput = $('type').onchange = function () { shown = PAGE; render(); };
   $('tabM').onclick = function () { tab('M'); };
   $('tabT').onclick = function () { tab('T'); };

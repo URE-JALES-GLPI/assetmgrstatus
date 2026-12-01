@@ -526,13 +526,13 @@ namespace Test {
     $b = $id(1, [11 => 5, 13 => 6]);
     $box['idents'] = [$b, $b];
     R::sync();
-    $ok($num(11) === 5 && $num(13) === 6 && $cf(11)[60] === '5' && $cf(11)[5] === 'Notebook Multiplica' && $box['idents'] === [], 'identificação gravada no plugin e no campo do ativo, sem perder os outros campos');
+    $ok($num(11) === 5 && $num(13) === 6 && $cf(11)[60] === '05' && $cf(11)[5] === 'Notebook Multiplica' && $box['idents'] === [], 'identificação gravada no plugin e no campo do ativo, sem perder os outros campos');
     $ok(array_column($pushed[1]['machines'], 'ident', 'id')[11] === 5, 'identificação volta para a página');
     foreach (['repetida' => $id(1, [15 => 5]), 'repetida no pacote' => $id(1, [15 => 9, 16 => 9]), 'outra escola' => $id(1, [15 => 9, 21 => 10]), 'inválida' => $id(1, [15 => 'x']), 'escola sem login' => $id(0, [15 => 9]), 'vazia' => $id(1, [])] as $label => $x) {
         $ok(I::ingest($x) === false && $num(15) === 0, 'identificação não aceita: ' . $label);
     }
     I::ingest($id(1, [11 => 6, 13 => 5]));
-    $ok($num(11) === 6 && $num(13) === 5 && $cf(11)[60] === '6', 'inverter números entre duas máquinas');
+    $ok($num(11) === 6 && $num(13) === 5 && $cf(11)[60] === '06', 'inverter números entre duas máquinas');
     $DB->insert(I::TABLE, ['itemtype' => $TYPE, 'items_id' => 21, 'entities_id' => 2, 'number' => 6]);
     $ok($num(21) === 6 && $num(11) === 6, 'escolas diferentes podem ter o mesmo número');
     $edit(21, '6');
@@ -564,10 +564,17 @@ namespace Test {
     $ok(!isset($item->input['custom_identificacao']) && $item->input['name'] === 'x' && str_contains(\Session::$message, 'já está'), 'editar o ativo no GLPI não salva número repetido, mas salva o resto');
     $item->input = ['custom_identificacao' => '0005'];
     I::preUpdate($item, $TYPE, 13);
-    $ok($item->input['custom_identificacao'] === '5', 'editar mantendo o próprio número funciona');
+    $ok($item->input['custom_identificacao'] === '05', 'editar mantendo o próprio número funciona');
     $item->input = ['custom_identificacao' => 'PC-1'];
     I::preUpdate($item, $TYPE, 16);
     $ok(!isset($item->input['custom_identificacao']), 'editar no GLPI só aceita número');
+    $ok(I::format(0) === '' && I::format(9) === '09' && I::format(10) === '10' && I::format(123) === '123', 'de 1 a 9 completa com zero');
+    $edit(16, '3');
+    R::sync(true);
+    $ok($num(16) === 3 && $cf(16)[60] === '03', 'número digitado no GLPI sem zero é completado');
+    $edit(16, '3');
+    R::sync(true);
+    $ok($cf(16)[60] === '03', 'número antigo sem zero é completado');
     I::ingest($id(1, [13 => '']));
     $ok($num(13) === 0 && $cf(13)[60] === '', 'escola tira a identificação');
     $DB->t['glpi_assets_customfielddefinitions'] = array_slice($DB->t['glpi_assets_customfielddefinitions'], 0, 1);

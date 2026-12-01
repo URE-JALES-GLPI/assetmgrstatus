@@ -334,7 +334,7 @@ function ident_(session, body) {
         var n = numbers[id];
         // Só reclama do que está sendo mudado agora.
         if (n && seen[n] !== undefined && (chosen[id] !== undefined || chosen[seen[n]] !== undefined)) {
-          throw new Error('O número ' + n + ' já está em outra máquina da escola.');
+          throw new Error('O número ' + (n < 10 ? '0' + n : n) + ' já está em outra máquina da escola.');
         }
         seen[n] = id;
       });

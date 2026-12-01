@@ -400,7 +400,7 @@ class MaintenanceRecord extends CommonDBTM
         // ---- ABA 1: Histórico Manutenção (código original) ----
         $ident = RemoteIdent::number($itemtype, $items_id);
         if ($ident > 0) {
-            echo '<div style="margin:4px 0 12px;font-weight:700;"><i class="ti ti-id-badge-2"></i> Identificação: ' . $ident . '</div>';
+            echo '<div style="margin:4px 0 12px;font-weight:700;"><i class="ti ti-id-badge-2"></i> Identificação: ' . RemoteIdent::format($ident) . '</div>';
         }
         $history    = self::getHistory($itemtype, $items_id, 100);
         $comp_list  = self::getComponents();

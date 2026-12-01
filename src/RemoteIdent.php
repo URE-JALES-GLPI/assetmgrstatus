@@ -32,6 +32,12 @@ class RemoteIdent
         return (int) $text > 0 ? (int) $text : null;
     }
 
+    /** Como o número aparece: de 1 a 9 com zero na frente (01, 02...). Vazio quando não há. */
+    public static function format(int $number): string
+    {
+        return $number > 0 ? sprintf('%02d', $number) : '';
+    }
+
     /** @return array<string, array<string, mixed>> */
     private static function rows(): array
     {
@@ -127,7 +133,7 @@ class RemoteIdent
         }
         $custom = json_decode((string) ($row['custom_fields'] ?? ''), true);
         $custom = is_array($custom) ? $custom : [];
-        $value  = $number > 0 ? (string) $number : '';
+        $value  = self::format($number);
         $before = is_scalar($custom[$fieldId] ?? '') ? (string) ($custom[$fieldId] ?? '') : '';
         $custom[$fieldId] = $value;
         $DB->update('glpi_assets_assets', ['custom_fields' => json_encode($custom)], ['id' => $itemsId]);
@@ -192,7 +198,7 @@ class RemoteIdent
                 foreach ($changes as $id => [$machine, $number]) {
                     self::set((string) $machine['itemtype'], $id, $entityId, $number);
                     self::writeField((string) $machine['itemtype'], $id, $number, $who, $fields);
-                    $text[] = $machine['name'] . ' = ' . ($number ?: 'vazia');
+                    $text[] = $machine['name'] . ' = ' . (self::format($number) ?: 'vazia');
                 }
                 RemoteStatus::log('page', $school . ': identificação por ' . $who . ': ' . implode(', ', $text), $uuid);
             } else {
@@ -240,11 +246,18 @@ class RemoteIdent
             $value   = $written ? self::parse($custom[$fieldId]) : 0;
             $number  = (int) ($rows[$m['itemtype'] . '#' . $m['id']]['number'] ?? 0);
             if ($value === $number) {
+                // Mesmo número sem o zero da frente (1 → 01): só acerta o texto.
+                if ($written && $number > 0 && (string) $custom[$fieldId] !== self::format($number)) {
+                    self::writeField($m['itemtype'], $m['id'], $number, '', $fields);
+                }
                 continue;
             }
             $usable = $written && $value !== null && ($value === 0 || !self::taken($m['entities_id'], $value, $m['itemtype'], $m['id']));
             if ($usable) {
                 self::set($m['itemtype'], $m['id'], $m['entities_id'], $value);
+                if ($value > 0 && (string) $custom[$fieldId] !== self::format($value)) {
+                    self::writeField($m['itemtype'], $m['id'], $value, '', $fields);
+                }
                 continue;
             }
             // Repetido ou inválido: volta o que estava valendo.
@@ -267,9 +280,9 @@ class RemoteIdent
         if ($number === null) {
             $message = 'Identificação não salva: use só números, de 1 a ' . self::MAX . '.';
         } elseif ($number > 0 && self::taken($entity, $number, $itemtype, $itemsId)) {
-            $message = 'Identificação não salva: o número ' . $number . ' já está em outra máquina desta escola.';
+            $message = 'Identificação não salva: o número ' . self::format($number) . ' já está em outra máquina desta escola.';
         } else {
-            $item->input[$key] = $number > 0 ? (string) $number : '';
+            $item->input[$key] = self::format($number);
             return;
         }
         unset($item->input[$key]);

@@ -810,7 +810,7 @@ if ($can_admin_entity) {
             <div class="am-asset-card-body">
                 <h4 class="am-asset-name"><?= htmlspecialchars($asset['name']) ?></h4>
                 <div style="display:flex;gap:10px;flex-wrap:wrap;">
-                    <?php if (!empty($asset['ident'])): ?><div class="am-asset-info" title="Identificação"><i class="ti ti-id-badge-2"></i> <b><?= (int)$asset['ident'] ?></b></div><?php endif; ?>
+                    <?php if (!empty($asset['ident'])): ?><div class="am-asset-info" title="Identificação"><i class="ti ti-id-badge-2"></i> <b><?= \GlpiPlugin\Assetmgrstatus\RemoteIdent::format((int)$asset['ident']) ?></b></div><?php endif; ?>
                     <?php if ($asset['serial']): ?><div class="am-asset-info"><i class="ti ti-barcode"></i> <?= htmlspecialchars($asset['serial']) ?></div><?php endif; ?>
                     <?php if ($asset['otherserial']): ?><div class="am-asset-info"><i class="ti ti-hash"></i> Nº <?= htmlspecialchars($asset['otherserial']) ?></div><?php endif; ?>
                 </div>
@@ -858,7 +858,7 @@ if ($can_admin_entity) {
             <tr class="am-list-row <?= $is_transferred_row ? 'am-row-locked-transfer' : '' ?>" data-asset-id="<?= (int)$asset['id'] ?>" <?= $is_transferred_row ? '' : 'onclick="amHandleAssetClick(this, event)"' ?>>
                 <td onclick="event.stopPropagation()"><input type="checkbox" class="am-bulk-checkbox" value="<?= (int)$asset['id'] ?>" data-itemtype="<?= htmlspecialchars($asset['itemtype']) ?>" data-name="<?= htmlspecialchars($asset['name']) ?>" data-otherserial="<?= htmlspecialchars($asset['otherserial'] ?? '') ?>" data-serial="<?= htmlspecialchars($asset['serial'] ?? '') ?>" onchange="amUpdateBulkBar()" <?= $is_transferred_row ? 'disabled title="Em transferência — não pode ser selecionado"' : '' ?>></td>
                 <td><div style="display:flex;align-items:center;gap:8px;"><span class="am-list-icon"><i class="ti <?= $asset['asset_icon'] ?>"></i></span><span style="font-size:.8rem;color:#9ca3af;font-weight:600;text-transform:uppercase;"><?= htmlspecialchars($asset['asset_type_label']) ?></span></div></td>
-                <td><b><?= !empty($asset['ident']) ? (int)$asset['ident'] : '—' ?></b></td>
+                <td><b><?= !empty($asset['ident']) ? \GlpiPlugin\Assetmgrstatus\RemoteIdent::format((int)$asset['ident']) : '—' ?></b></td>
                 <td><strong><?= htmlspecialchars($asset['name']) ?></strong><?php if (!empty($asset['manufacturer_name'])): ?><div style="font-size:.72rem;color:#6b7280;display:flex;align-items:center;gap:3px;margin-top:2px;"><i class="ti ti-building-factory-2" style="font-size:.75rem;"></i> <?= htmlspecialchars($asset['manufacturer_name']) ?></div><?php endif; ?></td>
                 <td style="color:#9ca3af;font-size:.85rem;"><?= htmlspecialchars($asset['serial'] ?? '—') ?></td>
                 <td style="color:#9ca3af;font-size:.85rem;"><?= htmlspecialchars($asset['otherserial'] ?? '—') ?></td>
