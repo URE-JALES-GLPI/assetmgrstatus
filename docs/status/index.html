@@ -67,6 +67,12 @@ main{padding:16px 16px 120px;max-width:1360px;margin:0 auto}
 .num{display:inline-block;background:var(--soft);color:var(--text);border-radius:7px;padding:1px 8px;margin-right:8px;font-size:14px;font-weight:700;min-width:34px;text-align:center}.num.none{color:var(--muted);font-weight:500}
 .ids{display:grid;gap:8px;margin:12px 0;max-height:46vh;overflow:auto;padding:3px}.ids label{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:12px;align-items:center;font-size:15px}.ids small{display:block;color:var(--muted)}.ids input,.seq input{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:9px;min-height:44px;padding:6px 12px}.seq{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:12px;margin-top:12px}
 @media(max-width:520px){.action .wrap{flex-wrap:wrap}.action .wrap span{flex:1 0 100%!important}.action .btn{flex:1;padding:8px 8px;min-height:46px!important}}
+.person .field{margin-bottom:12px}.person .opts{margin:0 0 12px}
+.person input.bad{border-color:var(--bad)}.person input.good{border-color:var(--ok)}
+.hint{font-size:14px;font-weight:600;margin-top:5px;min-height:20px;color:var(--muted)}.hint.bad{color:var(--bad)}.hint.good{color:var(--ok)}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;max-width:300px;margin:0 auto 14px}
+.keys button{min-height:48px;border:1px solid var(--line);border-radius:10px;background:var(--soft);color:var(--text);font-size:20px;font-weight:700;touch-action:manipulation}.keys button:active{background:var(--pri);color:var(--on)}.keys button.txt{font-size:15px}
+@media(max-height:820px){.keys button{min-height:42px}}
 @media(max-width:360px){.list{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:start;box-shadow:var(--shadow)}
 .card.sel{border-color:var(--pri);box-shadow:0 0 0 1px var(--pri)}
@@ -160,6 +166,14 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   <h2 id="dlgTitle"></h2><div class="note" id="dlgSub"></div>
   <div class="opts" id="opts" role="radiogroup" aria-label="Novo status"></div>
   <div class="checks" id="checks" hidden></div>
+  <div class="person" id="person" hidden>
+    <label class="field"><span>Nome completo de quem entrega</span><input id="pName" autocomplete="off" autocapitalize="characters" maxlength="120"></label>
+    <div class="opts" role="radiogroup" aria-label="Documento"><label><input type="radio" name="doctype" value="CPF">CPF</label><label><input type="radio" name="doctype" value="RG">RG</label></div>
+    <div id="docBox" hidden>
+      <label class="field" style="margin-bottom:8px"><span id="docLabel"></span><input id="pDoc" autocomplete="off" aria-describedby="docHint"><div class="hint" id="docHint" aria-live="polite"></div></label>
+      <div class="keys" id="keys" aria-label="Teclado"></div>
+    </div>
+  </div>
   <p class="msg" id="dlgMsg" role="alert" hidden></p>
   <p class="note" id="dlgNote"></p>
   <div class="two"><button type="button" class="btn ghost" id="cancel">Cancelar</button><button class="btn" id="send">Salvar</button></div>
@@ -358,6 +372,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       var box = el('div', 'req'), row = el('div', 'row'), state = STATES[r.state] || [r.state, ''];
       row.append(el('b', '', r.name || 'Máquina'), el('span', 'pill ' + state[1], state[0]));
       box.append(row, el('div', 'sub', r.move ? r.items.join(', ') : 'Novo status: ' + r.status));
+      if (r.person) { box.append(el('p', '', 'Responsável: ' + r.person)); }
       if (r.reason) { box.append(el('p', '', (r.move ? 'Problemas: ' : '') + r.reason)); }
       if (r.note) { box.append(el('p', 'msg info', 'URE: ' + r.note)); }
       box.append(el('div', 'note', r.by + ' · ' + date(r.at)));
@@ -409,17 +424,19 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       r.onchange = function () { checks(machines, o[0]); };
       l.append(r, o[1]); return l;
     }));
+    $('person').hidden = true; resetPerson();
     $('checks').hidden = true; $('checks').replaceChildren(); $('dlgNote').textContent = '';
     $('send').textContent = how === 'move' ? 'Transferir' : how === 'back' ? 'Confirmar retorno' : 'Salvar';
     say($('dlgMsg'), ''); $('dlg').showModal();
   }
 
   function checks(machines, value) {
-    var show = mode2 === 'move' || (data.need_problems || []).indexOf(value) >= 0;
+    var show = mode2 !== 'move' && (data.need_problems || []).indexOf(value) >= 0;
     $('dlgNote').textContent = mode2 !== 'move' ? 'Vale no GLPI em cerca de um minuto.' : value === 'ure'
       ? 'A URE precisa aprovar. Depois disso a escola recebe o relatório por e-mail.'
       : 'As máquinas ficam Em manutenção até você confirmar o retorno na aba "Na assistência".';
     say($('dlgMsg'), '');
+    $('person').hidden = mode2 !== 'move';
     $('checks').hidden = !show;
     if (!show || $('checks').childElementCount) { return; }
     var names = [];
@@ -439,14 +456,99 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     catch (error) { say($('loginMsg'), error.message); }
     $('loginBtn').disabled = false; $('loginBtn').textContent = 'Entrar';
   };
+  // ---------------- nome e documento de quem entrega
+  function docType() { var r = document.querySelector('input[name=doctype]:checked'); return r ? r.value : ''; }
+  /** RG de SP: 8 números e o dígito, que pode ser X (só no fim). */
+  function cleanDoc(v) {
+    v = String(v).toUpperCase();
+    if (docType() === 'CPF') { return v.replace(/\D/g, '').slice(0, 11); }
+    return v.replace(/[^0-9X]/g, '').split('').reduce(function (d, c) { return d.length < 8 ? (c === 'X' ? d : d + c) : d.length < 9 ? d + c : d; }, '');
+  }
+  function docRaw() { return cleanDoc($('pDoc').value); }
+  function maskDoc(d) {
+    return docType() === 'CPF'
+      ? d.slice(0, 3) + (d.length > 3 ? '.' + d.slice(3, 6) : '') + (d.length > 6 ? '.' + d.slice(6, 9) : '') + (d.length > 9 ? '-' + d.slice(9) : '')
+      : d.slice(0, 2) + (d.length > 2 ? '.' + d.slice(2, 5) : '') + (d.length > 5 ? '.' + d.slice(5, 8) : '') + (d.length > 8 ? '-' + d.slice(8) : '');
+  }
+  function validDoc(d) {
+    var i, sum = 0;
+    if (docType() === 'CPF') {
+      if (!/^\d{11}$/.test(d) || /^(.)\1{10}$/.test(d)) { return false; }
+      for (var n = 9; n <= 10; n++) {
+        for (sum = 0, i = 0; i < n; i++) { sum += Number(d.charAt(i)) * (n + 1 - i); }
+        if ((sum * 10 % 11) % 10 !== Number(d.charAt(n))) { return false; }
+      }
+      return true;
+    }
+    if (!/^\d{8}[\dX]$/.test(d) || /^(.)\1{7}/.test(d)) { return false; }
+    for (i = 0; i < 8; i++) { sum += Number(d.charAt(i)) * (i + 2); }
+    var digit = (11 - sum % 11) % 11;
+    return d.charAt(8) === (digit === 10 ? 'X' : String(digit));
+  }
+  function docSize() { return docType() === 'CPF' ? 11 : 9; }
+  function docFeedback() {
+    var d = docRaw(), full = d.length === docSize(), good = full && validDoc(d);
+    say($('dlgMsg'), '');
+    $('pDoc').className = !full ? '' : good ? 'good' : 'bad';
+    $('docHint').className = 'hint' + (!full ? '' : good ? ' good' : ' bad');
+    $('docHint').textContent = full ? (good ? '✓ ' + docType() + ' válido' : docType() + ' inválido. Confira os números' + (docType() === 'RG' ? ' ou use o CPF.' : '.'))
+      : docType() === 'RG' ? 'RG do Estado de São Paulo. De outro estado, use o CPF.' : '';
+  }
+  function validName(v) {
+    v = v.trim().replace(/\s+/g, ' ');
+    return /^[A-Za-zÀ-ÖØ-öø-ÿ'.\- ]+$/.test(v) && v.split(' ').filter(function (w) { return w.length >= 2; }).length >= 2;
+  }
+  function personProblem() {
+    if (!validName($('pName').value)) { $('pName').className = 'bad'; return 'Informe o nome completo da pessoa, só com letras.'; }
+    if (!docType()) { return 'Escolha CPF ou RG.'; }
+    if (!validDoc(docRaw())) { $('pDoc').className = 'bad'; return docType() + ' inválido. Confira os números' + (docType() === 'RG' ? ' ou use o CPF.' : '.'); }
+    return '';
+  }
+  function resetPerson() {
+    $('pName').value = ''; $('pName').className = ''; $('pDoc').value = ''; $('docBox').hidden = true;
+    document.querySelectorAll('input[name=doctype]').forEach(function (r) { r.checked = false; });
+  }
+  $('pName').oninput = function () {
+    var at = $('pName').selectionStart; $('pName').value = $('pName').value.toUpperCase(); $('pName').setSelectionRange(at, at); $('pName').className = '';
+  };
+  document.querySelectorAll('input[name=doctype]').forEach(function (r) {
+    r.onchange = function () {
+      var cpf = docType() === 'CPF', touch = window.matchMedia('(pointer: coarse)').matches;
+      $('docBox').hidden = false; $('pDoc').value = ''; say($('dlgMsg'), '');
+      $('docLabel').textContent = cpf ? 'Número do CPF' : 'Número do RG';
+      $('pDoc').placeholder = cpf ? '000.000.000-00' : '00.000.000-0'; $('pDoc').maxLength = cpf ? 14 : 12;
+      // No celular vale o teclado da página, para não abrir dois.
+      $('pDoc').inputMode = touch ? 'none' : cpf ? 'numeric' : 'text';
+      $('keys').replaceChildren.apply($('keys'), ['1', '2', '3', '4', '5', '6', '7', '8', '9', cpf ? 'Limpar' : 'X', '0', '⌫'].map(function (k) {
+        var b = el('button', k.length > 1 ? 'txt' : '', k); b.type = 'button';
+        b.setAttribute('aria-label', k === '⌫' ? 'Apagar' : k);
+        b.onclick = function () {
+          var d = docRaw();
+          $('pDoc').value = maskDoc(k === '⌫' ? d.slice(0, -1) : k === 'Limpar' ? '' : cleanDoc(d + k));
+          docFeedback();
+        };
+        return b;
+      }));
+      docFeedback();
+      if (!touch) { $('pDoc').focus(); }
+    };
+  });
+  $('pDoc').oninput = function () {
+    // Mantém o cursor depois do mesmo caractere ao corrigir no meio do campo.
+    var before = cleanDoc($('pDoc').value.slice(0, $('pDoc').selectionStart)).length, masked = maskDoc(docRaw()), at = 0;
+    for (var seen = 0; at < masked.length && seen < before; at++) { if (/[0-9X]/.test(masked.charAt(at))) { seen++; } }
+    $('pDoc').value = masked; $('pDoc').setSelectionRange(at, at); docFeedback();
+  };
+
   $('dlgForm').onsubmit = async function (e) {
     e.preventDefault();
     var value = document.querySelector('input[name=status]:checked').value, label = $('send').textContent;
     var marked = $('checks').hidden ? [] : Array.prototype.map.call(document.querySelectorAll('#checks input:checked'), function (c) { return c.value; });
     if (!$('checks').hidden && !marked.length) { say($('dlgMsg'), 'Marque pelo menos um problema.'); return; }
+    if (mode2 === 'move') { var wrong = personProblem(); if (wrong) { say($('dlgMsg'), wrong); $('dlgMsg').scrollIntoView({ block: 'nearest' }); return; } }
     $('send').disabled = $('cancel').disabled = true; $('send').textContent = 'Enviando…'; say($('dlgMsg'), '');
     try {
-      var answer = await call(mode2 === 'move' ? { action: 'transfer', token: token, uuid: moveId, kind: value, problems: marked, items: target }
+      var answer = await call(mode2 === 'move' ? { action: 'transfer', token: token, uuid: moveId, kind: value, person: $('pName').value, doc_type: docType(), doc: docRaw(), items: target }
         : { action: 'change', token: token, status: value, problems: marked, back: mode2 === 'back', items: target });
       $('dlg').close(); selected = {}; update(answer);
       var n = answer.done, text = !n ? '' : mode2 === 'move' ? n + (n === 1 ? ' máquina' : ' máquinas') + (value === 'ure' ? ' enviada(s) para a URE aprovar. ' : ' a caminho da assistência técnica. ')
@@ -618,7 +720,9 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
         c.onchange = function () { if (c.checked) { aSel[r.uuid] = true; } else { delete aSel[r.uuid]; } aBar(); };
         row.append(left, c);
       } else { row.append(left, el('span', 'pill ' + state[1], state[0])); }
-      box.append(row, el('p', '', r.move ? r.items.join('\n') : r.from + ' → ' + r.status + (r.plugin ? ' (no plugin: ' + r.plugin + ')' : '')), el('p', '', (r.move ? 'Problemas: ' : '') + r.reason));
+      box.append(row, el('p', '', r.move ? r.items.join('\n') : r.from + ' → ' + r.status + (r.plugin ? ' (no plugin: ' + r.plugin + ')' : '')));
+      if (r.person) { box.append(el('p', '', 'Responsável: ' + r.person)); }
+      if (r.reason) { box.append(el('p', '', (r.move ? 'Problemas: ' : '') + r.reason)); }
       if (r.note) { box.append(el('p', 'msg info', r.note)); }
       box.append(el('div', 'note', r.by + ' · ' + r.via + ' · ' + date(r.at)));
       return box;

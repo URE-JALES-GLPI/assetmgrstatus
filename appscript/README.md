@@ -49,6 +49,8 @@ no GitHub Pages não tem esse problema e é a única em que o botão do Google f
 - **Sou da URE**: cada pessoa cria o próprio acesso em **Logins**. A página só registra a decisão; o GLPI
   confere de novo se o usuário está ativo e tem ADMIN e Editar antes de aplicar, no nome dele.
 - Senha só como PBKDF2 com sal; 5 tentativas e o CIE espera 15 minutos.
+- Na transferência, o CPF/RG de quem entrega fica na fila do Drive só até o GLPI buscar. No GLPI fica
+  cifrado; o e-mail e as listas mostram só os 3 primeiros números.
 - Sessão cai com 30 minutos parada, com 8 horas, ou quando o login da escola muda no GLPI.
 - O GLPI confere tudo de novo ao receber e ao aprovar: escola, tipo, status, transferência e se a
   máquina mudou no meio do caminho (conflito). Pedido repetido é ignorado pelo número único.

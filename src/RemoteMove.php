@@ -2,6 +2,7 @@
 
 namespace GlpiPlugin\Assetmgrstatus;
 
+use GLPIKey;
 use RuntimeException;
 use Session;
 use Throwable;
@@ -62,6 +63,67 @@ class RemoteMove
         return $open['status'] === 'waiting' ? 'Aguardando a URE aprovar' : ($open['kind'] === 'tech' ? 'Na assistência técnica' : 'Na URE');
     }
 
+    /** Nome completo em maiúsculas, ou '' quando não dá para aceitar. */
+    public static function cleanName($value): string
+    {
+        $name = mb_strtoupper((string) preg_replace('/\s+/u', ' ', RemoteStatus::text($value, 120)));
+        if (!preg_match("/^[\p{L}'.\- ]+$/u", $name)) {
+            return '';
+        }
+        $words = array_filter(explode(' ', $name), static fn (string $w): bool => mb_strlen($w) >= 2);
+        return count($words) >= 2 ? $name : '';
+    }
+
+    /** CPF ou RG (padrão de SP) só com os caracteres, depois de conferir o dígito. '' quando é inválido. */
+    public static function cleanDocument(string $type, $value): string
+    {
+        $raw = strtoupper((string) preg_replace('/[^0-9Xx]/', '', is_scalar($value) ? (string) $value : ''));
+        if ($type === 'CPF') {
+            if (!preg_match('/^[0-9]{11}$/D', $raw) || preg_match('/^(.)\1{10}$/D', $raw)) {
+                return '';
+            }
+            for ($length = 9; $length <= 10; $length++) {
+                $sum = 0;
+                for ($i = 0; $i < $length; $i++) {
+                    $sum += (int) $raw[$i] * ($length + 1 - $i);
+                }
+                if (($sum * 10 % 11) % 10 !== (int) $raw[$length]) {
+                    return '';
+                }
+            }
+            return $raw;
+        }
+        if ($type !== 'RG' || !preg_match('/^[0-9]{8}[0-9X]$/D', $raw) || preg_match('/^(.)\1{7}/D', $raw)) {
+            return '';
+        }
+        $sum = 0;
+        for ($i = 0; $i < 8; $i++) {
+            $sum += (int) $raw[$i] * ($i + 2);
+        }
+        $digit = (11 - $sum % 11) % 11;
+        return ($digit === 10 ? 'X' : (string) $digit) === $raw[8] ? $raw : '';
+    }
+
+    public static function formatDocument(string $type, string $raw): string
+    {
+        return $type === 'CPF' ? (string) preg_replace('/^(.{3})(.{3})(.{3})(.{2})$/', '$1.$2.$3-$4', $raw)
+            : (string) preg_replace('/^(.{2})(.{3})(.{3})(.)$/', '$1.$2.$3-$4', $raw);
+    }
+
+    /** Documento da pessoa. Fora do GLPI (e-mail) e nas listas, só os 3 primeiros números aparecem. */
+    public static function document(array $move, bool $full = false): string
+    {
+        $encrypted = (string) ($move['document_encrypted'] ?? '');
+        $raw = $encrypted === '' ? '' : (string) (new GLPIKey())->decrypt($encrypted);
+        if ($raw === '') {
+            return '';
+        }
+        if (!$full) {
+            $raw = substr($raw, 0, 3) . str_repeat('*', strlen($raw) - 3);
+        }
+        return $move['document_type'] . ' ' . self::formatDocument((string) $move['document_type'], $raw);
+    }
+
     /** Guarda a transferência pedida pela escola. A da assistência já vale; a da URE espera aprovação. */
     public static function ingest(array $m): bool
     {
@@ -81,7 +143,6 @@ class RemoteMove
             $note = 'Destino inválido.';
         }
         $accepted = [];
-        $types    = [];
         $skipped  = [];
         foreach ($note === '' ? array_slice((array) ($m['items'] ?? []), 0, self::MAX_ITEMS) : [] as $row) {
             $id      = is_array($row) ? (int) ($row['id'] ?? 0) : 0;
@@ -95,23 +156,28 @@ class RemoteMove
                 continue;
             }
             $accepted[$id] = $machine;
-            $types[$machine['type']] = true;
         }
-        $problems = RemoteStatus::cleanProblems($m['problems'] ?? [], array_keys($types));
+        $person   = self::cleanName($m['person'] ?? '');
+        $docType  = in_array($m['doc_type'] ?? '', ['CPF', 'RG'], true) ? $m['doc_type'] : '';
+        $document = self::cleanDocument($docType, $m['doc'] ?? '');
         if ($note === '' && $accepted === []) {
             $note = 'Nenhuma máquina pôde ser transferida. ' . implode(' ', $skipped);
-        } elseif ($note === '' && $problems === []) {
-            $note = 'Marque pelo menos um problema.';
+        } elseif ($note === '' && $person === '') {
+            $note = 'Informe o nome completo da pessoa responsável.';
+        } elseif ($note === '' && $document === '') {
+            $note = 'CPF ou RG inválido.';
         } elseif ($skipped !== []) {
             $note = 'Ficaram de fora: ' . implode(' ', $skipped);
         }
-        $valid = $accepted !== [] && $problems !== [];
+        $valid = $accepted !== [] && $person !== '' && $document !== '';
         $state = !$valid ? 'invalid' : ($kind === 'tech' ? 'applied' : 'pending');
         $categories = $valid ? RemoteStatus::categories(array_keys($accepted)) : [];
         $DB->beginTransaction();
         try {
             $DB->insert(self::MOVES, [
-                'uuid' => $uuid, 'entities_id' => max(0, $entityId), 'kind' => $kind, 'reason' => implode('; ', $problems),
+                'uuid' => $uuid, 'entities_id' => max(0, $entityId), 'kind' => $kind, 'reason' => '',
+                'person' => $valid ? $person : '', 'document_type' => $valid ? $docType : '',
+                'document_encrypted' => $valid ? (new GLPIKey())->encrypt($document) : null,
                 'requester' => RemoteStatus::text($m['by'] ?? '', 255), 'via' => RemoteStatus::text($m['via'] ?? '', 255),
                 'state' => $state, 'note' => mb_substr($note, 0, 500), 'users_id' => 0,
                 'date_request' => date('Y-m-d H:i:s', $at !== false && $at <= time() + 300 ? $at : time()),
@@ -121,8 +187,8 @@ class RemoteMove
             foreach ($valid ? $accepted : [] as $id => $machine) {
                 $status = 'waiting';
                 if ($kind === 'tech') {
-                    $status = self::toMaintenance($machine, $problems, 'Enviado pela escola à assistência técnica. Transferência #' . $moveId
-                        . ', por ' . RemoteStatus::text($m['by'] ?? '', 120) . ' · ' . RemoteStatus::text($m['via'] ?? '', 120) . '.', 0) ? 'out' : 'dropped';
+                    $status = self::toMaintenance($machine, [], 'Enviado pela escola à assistência técnica. Transferência #' . $moveId
+                        . ', responsável ' . $person . ', por ' . RemoteStatus::text($m['by'] ?? '', 120) . ' · ' . RemoteStatus::text($m['via'] ?? '', 120) . '.', 0) ? 'out' : 'dropped';
                 }
                 $DB->insert(self::ITEMS, [
                     'moves_id' => $moveId, 'itemtype' => $machine['itemtype'], 'items_id' => $id, 'item_name' => mb_substr($machine['name'], 0, 255),
@@ -149,7 +215,7 @@ class RemoteMove
             (int) $machine['id'],
             MaintenanceRecord::STATUS_MANUTENCAO,
             ($problems !== [] ? 'Problemas informados: ' . implode('; ', $problems) . ".\n\n" : '') . $reason,
-            RemoteStatus::components($problems, $machine['type']),
+            $problems !== [] ? RemoteStatus::components($problems, $machine['type']) : (is_array($kept = json_decode((string) ($record['components'] ?? ''), true)) ? $kept : []),
             [],
             (int) ($record['users_id_tech'] ?? 0),
             $record['expected_return_date'] ?? null,
@@ -191,7 +257,7 @@ class RemoteMove
                 $machine = RemoteStatus::machine((int) $item['items_id']);
                 $problem = RemoteStatus::problem($machine, (int) $move['entities_id'], (string) $item['base'], $id);
                 $ok = $problem === null && self::toMaintenance($machine, array_values(array_intersect($problems, RemoteStatus::problemsFor($machine['type']))),
-                    'Transferido pela escola para a URE. Transferência #' . $id . ', por ' . $move['requester'] . ' · ' . $move['via'] . '.', $author);
+                    'Transferido pela escola para a URE. Transferência #' . $id . ((string) $move['person'] !== '' ? ', responsável ' . $move['person'] : '') . ', por ' . $move['requester'] . ' · ' . $move['via'] . '.', $author);
                 $DB->update(self::ITEMS, ['status' => $ok ? 'out' : 'dropped'], ['id' => (int) $item['id']]);
                 if ($ok) {
                     $assets[] = ['itemtype' => (string) $item['itemtype'], 'id' => (int) $item['items_id'], 'name' => (string) $item['item_name'],
@@ -221,7 +287,8 @@ class RemoteMove
 
     private static function makeCard(array $move, array $assets, int $author): int
     {
-        $text = 'Transferência #' . $move['id'] . ' pela página das escolas, pedida por ' . $move['requester'] . ' (' . $move['via'] . '). Problemas: ' . $move['reason'] . '.';
+        $text = 'Transferência #' . $move['id'] . ' pela página das escolas, pedida por ' . $move['requester'] . ' (' . $move['via'] . ').'
+            . ((string) $move['person'] !== '' ? ' Responsável: ' . $move['person'] . '.' : '') . ((string) $move['reason'] !== '' ? ' Problemas: ' . $move['reason'] . '.' : '');
         if (self::$cardMaker !== null) {
             return (self::$cardMaker)((int) $move['entities_id'], $assets, $text, $author);
         }
@@ -365,7 +432,7 @@ class RemoteMove
     }
 
     /** Mesmo visual do termo do Assignat-ure. */
-    public static function pdf(array $data): string
+    public static function pdf(array $data, bool $full = false): string
     {
         if (!class_exists('TCPDF')) {
             throw new RuntimeException('O servidor precisa do TCPDF para gerar o relatório.');
@@ -410,6 +477,7 @@ class RemoteMove
             . 'Os equipamentos continuam no inventário da escola.</td></tr></table>', true, false, true, false, '');
         $facts = [
             ['ESCOLA', $data['school'] ?: '—', 'DESTINO', 'URE Jales'],
+            ['RESPONSÁVEL PELA ENTREGA', $move['person'] ?: '—', 'DOCUMENTO', self::document($move, $full) ?: '—'],
             ['SOLICITADO POR', $move['requester'] . ' · ' . $move['via'], 'DATA DO PEDIDO', self::date($move['date_request'])],
             ['APROVADO POR', $data['approver'] ?: '—', 'DATA DA APROVAÇÃO', self::date($move['date_decision'])],
             ['CARD NO TRALLA', $data['code'] ?: '#' . $move['tralla_cards_id'], 'EQUIPAMENTOS', count($data['items'])],
@@ -422,7 +490,7 @@ class RemoteMove
             }
             $html .= '</tr>';
         }
-        $html .= '</table><p><b>Problemas informados:</b> ' . self::h($move['reason']) . '</p>'
+        $html .= '</table>' . ((string) $move['reason'] !== '' ? '<p><b>Problemas informados:</b> ' . self::h($move['reason']) . '</p>' : '')
             . ((string) $move['note'] !== '' ? '<p><b>Observação:</b> ' . self::h($move['note']) . '</p>' : '');
         $pdf->writeHTML($html, true, false, true, false, '');
         $border = 'border-bottom:1px solid #dce5ef';
@@ -458,7 +526,8 @@ class RemoteMove
             . '<p>A URE aprovou a transferência dos equipamentos abaixo para manutenção. O relatório completo está em anexo, em PDF.</p>'
             . '<table cellpadding="0" cellspacing="0" style="font-size:14px;margin:12px 0">'
             . $fact('Transferência:', '#' . $move['id']) . $fact('Escola:', $data['school']) . $fact('Solicitado por:', $move['requester'])
-            . $fact('Aprovado por:', $data['approver']) . $fact('Data:', self::date($move['date_decision'])) . $fact('Problemas:', $move['reason'])
+            . $fact('Aprovado por:', $data['approver']) . $fact('Data:', self::date($move['date_decision']))
+            . ((string) $move['person'] !== '' ? $fact('Responsável pela entrega:', $move['person']) : '')
             . '</table><p style="margin:16px 0 4px"><strong>Equipamentos (' . count($data['items']) . ')</strong></p><ul style="margin:0;padding-left:20px">' . $list . '</ul>'
             . '</td></tr><tr><td style="background:#454d55;border-radius:0 0 8px 8px;color:#ffffff;font-size:12px;padding:12px 24px">Unidade Regional de Ensino de Jales</td></tr>'
             . '</table></td></tr></table>';

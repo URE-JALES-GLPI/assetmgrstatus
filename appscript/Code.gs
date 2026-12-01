@@ -246,7 +246,7 @@ function list_(session) {
   outbox_().moves.forEach(function (m) {
     if (m.entity === entity.id && !known[m.uuid]) {
       waiting.push({
-        uuid: m.uuid, move: true, ids: m.items.map(function (i) { return i.id; }), items: m.names, status: '', reason: m.problems.join('; '),
+        uuid: m.uuid, move: true, ids: m.items.map(function (i) { return i.id; }), items: m.names, status: '', reason: '', person: m.person,
         name: 'Transferência para ' + (m.kind === 'tech' ? 'Assistência Técnica' : 'URE') + ' (' + m.items.length + ')', by: m.by, state: 'sending', note: '', at: m.at
       });
     }
@@ -354,6 +354,47 @@ function ident_(session, body) {
   });
 }
 
+/** Nome completo em maiúsculas. */
+function fullName_(value) {
+  var name = clean_(value, 120).replace(/\s+/g, ' ').toUpperCase();
+  var words = name.split(' ').filter(function (w) { return w.length >= 2; });
+  if (words.length < 2 || !/^[A-ZÀ-Ý'.\- ]+$/.test(name)) {
+    throw new Error('Informe o nome completo da pessoa, só com letras.');
+  }
+  return name;
+}
+
+/** CPF ou RG (padrão de SP), conferindo o dígito verificador. */
+function document_(type, value) {
+  var raw = String(value === undefined || value === null ? '' : value).toUpperCase().replace(/[^0-9X]/g, '');
+  var i;
+  var sum = 0;
+  if (type === 'CPF') {
+    var ok = /^[0-9]{11}$/.test(raw) && !/^(.)\1{10}$/.test(raw);
+    for (var length = 9; ok && length <= 10; length++) {
+      for (sum = 0, i = 0; i < length; i++) {
+        sum += Number(raw.charAt(i)) * (length + 1 - i);
+      }
+      ok = (sum * 10 % 11) % 10 === Number(raw.charAt(length));
+    }
+    if (!ok) {
+      throw new Error('CPF inválido. Confira os números.');
+    }
+    return raw;
+  }
+  if (type !== 'RG') {
+    throw new Error('Escolha CPF ou RG.');
+  }
+  for (i = 0; i < 8; i++) {
+    sum += Number(raw.charAt(i)) * (i + 2);
+  }
+  var digit = (11 - sum % 11) % 11;
+  if (!/^[0-9]{8}[0-9X]$/.test(raw) || /^(.)\1{7}/.test(raw) || raw.charAt(8) !== (digit === 10 ? 'X' : String(digit))) {
+    throw new Error('RG inválido. Confira os números ou use o CPF.');
+  }
+  return raw;
+}
+
 /** Transferir para a URE (espera aprovação) ou para a assistência técnica (vale na hora). */
 function transfer_(session, body) {
   var kind = String(body.kind || '');
@@ -368,6 +409,9 @@ function transfer_(session, body) {
   if (!items.length || items.length > MAX_ITEMS) {
     throw new Error('Escolha de 1 a ' + MAX_ITEMS + ' máquinas por vez.');
   }
+  var person = fullName_(body.person);
+  var type = String(body.doc_type || '');
+  var doc = document_(type, body.doc);
   return withLock_(function () {
     var entity = fresh_(session);
     var box = outbox_();
@@ -400,15 +444,11 @@ function transfer_(session, body) {
     if (problems.length) {
       return answer(0, problems);
     }
-    var list = problems_(body, chosen);
-    if (!list.length) {
-      throw new Error('Marque pelo menos um problema.');
-    }
     if (box.moves.length >= MAX_OUTBOX) {
       throw new Error('Muitas transferências esperando o GLPI. Tente mais tarde.');
     }
     box.moves.push({
-      uuid: uuid, entity: entity.id, school: entity.name, kind: kind, problems: list, names: chosen.map(function (m) { return m.name; }),
+      uuid: uuid, entity: entity.id, school: entity.name, kind: kind, person: person, doc_type: type, doc: doc, names: chosen.map(function (m) { return m.name; }),
       items: chosen.map(function (m) { return { id: m.id, base: m.base }; }), by: session.name, via: session.via, at: new Date().toISOString()
     });
     write_('saida.json', box);
@@ -535,7 +575,7 @@ function adminList_(admin) {
   var arriving = box.moves.filter(function (m) { return m.kind === 'ure' && !known[m.uuid]; }).map(function (m) {
     return {
       uuid: m.uuid, number: 0, move: true, kind: m.kind, school: m.school, name: 'Transferir ' + m.items.length + ' para URE', items: m.names,
-      reason: m.problems.join('; '), by: m.by, via: m.via, state: 'arriving', note: '', at: m.at
+      reason: '', person: m.person, by: m.by, via: m.via, state: 'arriving', note: '', at: m.at
     };
   });
   return {

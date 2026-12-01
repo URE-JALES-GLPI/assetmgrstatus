@@ -401,6 +401,11 @@ function plugin_assetmgrstatus_schema(): bool
                 ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation}");
         }
     }
+    plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_moves', [
+        'person'             => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `person` VARCHAR(255) NOT NULL DEFAULT ''",
+        'document_type'      => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `document_type` VARCHAR(3) NOT NULL DEFAULT ''",
+        'document_encrypted' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `document_encrypted` TEXT DEFAULT NULL",
+    ]);
     plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_settings', [
         'report_emails' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `report_emails` TEXT DEFAULT NULL",
         'tralla_board' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `tralla_board` INT {$sign} NOT NULL DEFAULT '1'",

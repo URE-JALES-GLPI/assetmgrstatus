@@ -489,7 +489,7 @@ class RemoteStatus extends CommonGLPI
                     $moves[] = ['uuid' => (string) $m['uuid'], 'number' => (int) $m['id'], 'move' => true, 'kind' => (string) $m['kind'],
                         'school' => $schools[(int) $m['entities_id']] ?? '', 'name' => 'Transferir ' . count($items) . ' para ' . (RemoteMove::KINDS[$m['kind']] ?? '?'),
                         'items' => array_map(static fn (array $i): string => $i['item_name'] . ((string) $i['category'] !== '' ? ' (' . $i['category'] . ')' : ''), $items),
-                        'reason' => (string) $m['reason'], 'by' => (string) $m['requester'], 'via' => (string) $m['via'], 'state' => (string) $m['state'],
+                        'reason' => (string) $m['reason'], 'person' => (string) $m['person'], 'by' => (string) $m['requester'], 'via' => (string) $m['via'], 'state' => (string) $m['state'],
                         'note' => trim($m['note'] . ($m['report_sent_at'] ? ' Relatório enviado por e-mail.' : ((string) $m['report_error'] !== '' ? ' Relatório não enviado: ' . $m['report_error'] : ''))),
                         'at' => (string) $m['date_request']];
                 }
@@ -1067,7 +1067,7 @@ class RemoteStatus extends CommonGLPI
                 $items = RemoteMove::items((int) $m['id']);
                 $requests[] = ['uuid' => (string) $m['uuid'], 'move' => true, 'ids' => array_map(static fn (array $i): int => (int) $i['items_id'], $items),
                     'name' => 'Transferência para ' . (RemoteMove::KINDS[$m['kind']] ?? '?') . ' (' . count($items) . ')',
-                    'items' => array_map(static fn (array $i): string => (string) $i['item_name'], $items), 'status' => '', 'reason' => (string) $m['reason'],
+                    'items' => array_map(static fn (array $i): string => (string) $i['item_name'], $items), 'status' => '', 'reason' => (string) $m['reason'], 'person' => (string) $m['person'],
                     'by' => (string) $m['requester'], 'state' => (string) $m['state'], 'note' => (string) $m['note'], 'at' => (string) $m['date_request']];
             }
         }

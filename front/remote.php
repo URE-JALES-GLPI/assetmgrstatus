@@ -31,7 +31,7 @@ if (isset($_GET['report'])) {
         Html::redirect($base);
         exit;
     }
-    $pdf = RemoteMove::pdf($data);
+    $pdf = RemoteMove::pdf($data, true);
     header('Content-Type: application/pdf');
     header('Content-Disposition: inline; filename="transferencia-' . (int) $_GET['report'] . '.pdf"');
     echo $pdf;
@@ -254,7 +254,8 @@ $form     = static function (string $action, string $class = '', string $extra =
             <b>#<?= (int) $m['id'] ?> · <?= $h($logins[(int) $m['entities_id']]['entity_name'] ?? '') ?></b> · <?= count($items) ?> equipamento(s)<br>
             <small><?= $h($m['requester']) ?> · <?= $h($m['via']) ?> · <?= $date($m['date_request']) ?></small>
             <ul style="margin:6px 0"><?php foreach ($items as $i): ?><li><?= $h($i['item_name']) ?> <small><?= $h(trim($i['category'] . ' · ' . $i['serial'], ' ·')) ?></small></li><?php endforeach; ?></ul>
-            <div><b>Problemas:</b> <?= $h($m['reason']) ?></div>
+            <?php if ((string) $m['person'] !== ''): ?><div><b>Responsável pela entrega:</b> <?= $h($m['person']) ?> · <?= $h(RemoteMove::document($m, true)) ?></div><?php endif; ?>
+            <?php if ((string) $m['reason'] !== ''): ?><div><b>Problemas:</b> <?= $h($m['reason']) ?></div><?php endif; ?>
             <?php if ((string) $m['note'] !== ''): ?><small><?= $h($m['note']) ?></small><?php endif; ?>
             <div class="amr-bar"><input type="text" class="form-control" name="note" maxlength="300" placeholder="Observação (obrigatória ao recusar)" aria-label="Observação para a escola">
                 <button class="btn btn-success" name="decision" value="approve"><i class="ti ti-check"></i>&nbsp;Aprovar e criar card</button>
@@ -271,7 +272,7 @@ $form     = static function (string $action, string $class = '', string $extra =
             <tr><td>#<?= (int) $m['id'] ?><br><small><?= $date($m['date_request']) ?></small></td><td><?= $h($logins[(int) $m['entities_id']]['entity_name'] ?? '') ?></td>
                 <td><?= $h(RemoteMove::KINDS[$m['kind']] ?? '') ?></td>
                 <td><?php foreach (RemoteMove::items((int) $m['id']) as $i): ?><div><?= $h($i['item_name']) ?> <small><?= $h(['waiting' => 'aguardando', 'out' => 'fora', 'back' => 'voltou' . ($i['status_back'] !== '' ? ': ' . $i['status_back'] : ''), 'dropped' => 'não foi'][$i['status']] ?? '') ?></small></div><?php endforeach; ?></td>
-                <td><?= $h($m['requester']) ?></td>
+                <td><?= $h($m['requester']) ?><?php if ((string) $m['person'] !== ''): ?><br><small>Responsável: <?= $h($m['person']) ?> · <?= $h(RemoteMove::document($m)) ?></small><?php endif; ?></td>
                 <td><span class="amr-pill <?= $h($m['state']) ?>"><?= $h(RemoteStatus::STATES[$m['state']] ?? $m['state']) ?></span><?php if ((string) $m['note'] !== ''): ?><br><small><?= $h($m['note']) ?></small><?php endif; ?></td>
                 <td><?php if ((int) $m['tralla_cards_id'] > 0): ?><a href="<?= $h($base) ?>?report=<?= (int) $m['id'] ?>" target="_blank">Ver PDF</a><br>
                     <small><?= $m['report_sent_at'] ? 'Enviado para ' . $h($m['report_to']) : 'Não enviado: ' . $h($m['report_error']) ?></small>

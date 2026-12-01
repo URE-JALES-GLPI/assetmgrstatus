@@ -408,7 +408,7 @@ namespace Test {
     $DB->t['glpi_plugin_tralla_entity_contacts'] = [['entities_id' => 1, 'type' => 'email', 'value' => 'Escola@x.gov.br'], ['entities_id' => 2, 'type' => 'email', 'value' => 'outra@x.gov.br']];
     $DB->update(R::SETTINGS, ['report_emails' => "a@x.gov.br\nb@x.gov.br"], ['id' => 1]);
     $mv = static fn (int $ent, array $ids, string $kind, array $x = []): array => $x + ['uuid' => bin2hex(random_bytes(16)), 'entity' => $ent, 'kind' => $kind,
-        'items' => array_map(fn ($i) => ['id' => $i, 'base' => $base($i)], $ids), 'problems' => ['Não liga', 'Tela quebrada ou com defeito'], 'by' => 'Ana Souza', 'via' => 'CIE 27054', 'at' => gmdate('c')];
+        'items' => array_map(fn ($i) => ['id' => $i, 'base' => $base($i)], $ids), 'person' => 'Maria  da Silva', 'doc_type' => 'CPF', 'doc' => '529.982.247-25', 'by' => 'Ana Souza', 'via' => 'CIE 27054', 'at' => gmdate('c')];
     $gm = static function (string $uuid) use ($DB): array {
         foreach ($DB->t[M::MOVES] as $r) {
             if ($r['uuid'] === $uuid) {
@@ -418,8 +418,8 @@ namespace Test {
         return [];
     };
     $state = static fn (int $id): int => (int) $DB->t['glpi_assets_assets'][array_search($id, array_column($DB->t['glpi_assets_assets'], 'id'), true)]['states_id'];
-    foreach (['outra escola' => $mv(2, [17], 'ure'), 'destino inventado' => $mv(1, [17], 'casa'), 'sem problema' => $mv(1, [17], 'ure', ['problems' => ['x']]),
-        'em transferência' => $mv(1, [12], 'tech'), 'conflito' => $mv(1, [17], 'ure', ['items' => [['id' => 17, 'base' => 'velho']]]), 'malformada' => $mv(1, [17], 'ure', ['items' => ['x', ['id' => []]], 'problems' => 'y'])] as $label => $x) {
+    foreach (['outra escola' => $mv(2, [17], 'ure'), 'destino inventado' => $mv(1, [17], 'casa'), 'sem nome completo' => $mv(1, [17], 'ure', ['person' => 'Maria']), 'CPF falso' => $mv(1, [17], 'ure', ['doc' => '52998224724']), 'documento inventado' => $mv(1, [17], 'ure', ['doc_type' => 'CNH']),
+        'em transferência' => $mv(1, [12], 'tech'), 'conflito' => $mv(1, [17], 'ure', ['items' => [['id' => 17, 'base' => 'velho']]]), 'malformada' => $mv(1, [17], 'ure', ['items' => ['x', ['id' => []]], 'person' => ['y'], 'doc' => [], 'doc_type' => []])] as $label => $x) {
         M::ingest($x);
         $ok($gm($x['uuid'])['state'] === 'invalid' && M::items($gm($x['uuid'])['id']) === [], 'transferência não aceita: ' . $label);
     }
@@ -439,12 +439,17 @@ namespace Test {
     \Session::$rights = false;
     $ok($fails(fn () => M::decide($m['id'], true)) !== '' && $gm($u['uuid'])['state'] === 'pending', 'sem permissão não aprova transferência');
     \Session::$rights = true;
+    $ok($m['person'] === 'MARIA DA SILVA' && !str_contains(json_encode($DB->t), '52998224725') && M::document($m, true) === 'CPF 529.982.247-25' && M::document($m) === 'CPF 529.***.***-**', 'documento guardado cifrado e mostrado com máscara');
+    $ok(!str_contains(json_encode($pushed), '529') && M::document([]) === '', 'documento não volta para o Google');
+    $rg = M::cleanDocument('RG', '24.678.131-2');
+    $ok($rg === '246781312' && M::formatDocument('RG', $rg) === '24.678.131-2' && M::cleanDocument('RG', '24.678.131-4') === '' && M::cleanDocument('RG', '111111111') === '' && M::cleanDocument('CPF', '11111111111') === '', 'RG e CPF conferidos pelo dígito');
+    $ok(M::cleanName("josé d'ávila-souza") === "JOSÉ D'ÁVILA-SOUZA" && M::cleanName('Ana B') === '' && M::cleanName('Ana <b>') === '', 'nome completo conferido');
     $cardFail = true;
     $hist = count($DB->t[$HIST]);
     $ok($fails(fn () => M::decide($m['id'], true)) === 'Tralla fora' && $gm($u['uuid'])['state'] === 'pending' && count($DB->t[$HIST]) === $hist && $state(17) === $before, 'Tralla fora do ar: nada aplicado, continua esperando');
     $cardFail = false;
     $mailFail = true;
-    $ok(M::decide($m['id'], true, 'podem trazer') === 'applied' && count($cards) === 1 && array_column($cards[0][1], 'id') === [17, 16] && $cards[0][0] === 1 && $cards[0][3] === 7, 'aprovar cria um card com todas as máquinas');
+    $ok(M::decide($m['id'], true, 'podem trazer') === 'applied' && count($cards) === 1 && str_contains($cards[0][2], 'MARIA DA SILVA') && !str_contains($cards[0][2], '529') && array_column($cards[0][1], 'id') === [17, 16] && $cards[0][0] === 1 && $cards[0][3] === 7, 'aprovar cria um card com todas as máquinas');
     $ok($state(17) === 16 && $DB->t['glpi_assets_assets'][6]['entities_id'] === 1, 'máquina fica Em manutenção e continua na escola');
     $ok($gm($u['uuid'])['report_error'] === 'smtp fora' && $gm($u['uuid'])['state'] === 'applied', 'e-mail que falha não desfaz a aprovação');
     $ok($fails(fn () => M::decide($m['id'], true)) !== '' && count($cards) === 1, 'aprovar duas vezes não cria dois cards');

@@ -2,7 +2,7 @@
 
 require_once __DIR__ . '/src/compat.php';
 
-define('PLUGIN_ASSETMGRSTATUS_VERSION', '2.6.0');
+define('PLUGIN_ASSETMGRSTATUS_VERSION', '2.7.0');
 define('PLUGIN_ASSETMGRSTATUS_MIN_GLPI', '10.0.0');
 define('PLUGIN_ASSETMGRSTATUS_MAX_GLPI', '12.0.99');
 
@@ -41,7 +41,10 @@ function plugin_init_assetmgrstatus(): void
     $PLUGIN_HOOKS['change_profile']['assetmgrstatus'] = ['PluginAssetmgrstatusProfile', 'changeProfile'];
     $PLUGIN_HOOKS['cron']['assetmgrstatus'] = ['GlpiPlugin\Assetmgrstatus\Transfer', 'cronCleanupPdfs'];
 
-    $PLUGIN_HOOKS['secured_fields']['assetmgrstatus'] = ['glpi_plugin_assetmgrstatus_remote_settings.secret_encrypted'];
+    $PLUGIN_HOOKS['secured_fields']['assetmgrstatus'] = [
+        'glpi_plugin_assetmgrstatus_remote_settings.secret_encrypted',
+        'glpi_plugin_assetmgrstatus_remote_moves.document_encrypted',
+    ];
     Plugin::registerClass(\GlpiPlugin\Assetmgrstatus\RemoteStatus::class);
 
     Plugin::registerClass(\GlpiPlugin\Assetmgrstatus\MaintenanceRecord::class, [

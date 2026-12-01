@@ -146,7 +146,13 @@ const al = (login, password) => raw({ action: 'admin_login', login, password });
 ok(!al('leo', 'x').ok, 'sem acesso criado ninguém entra como URE');
 glpi('push_admin', { data: { admins: [adm(7, 'leo', 'senha-da-ure-7')], requests: [rq(r1), rq(r2), rq(r3, 'applied')] } });
 ok(al('leo', 'errada').error === al('ninguem', 'errada').error && !al('__proto__', 'x').ok, 'URE: senha errada e usuário inexistente respondem igual');
-const tr = (token, items, kind = 'ure', problems = ['Não liga'], id = uuid()) => raw({ action: 'transfer', token, uuid: id, kind, problems, items });
+const WHO = { person: 'Ana de Souza', doc_type: 'CPF', doc: '529.982.247-25' };
+const tr = (token, items, kind = 'ure', who = {}, id = uuid()) => raw({ action: 'transfer', token, uuid: id, kind, items, ...WHO, ...who });
+const rgDigit = b => { const s = [...b].reduce((t, d, i) => t + d * (i + 2), 0), v = (11 - s % 11) % 11; return v === 10 ? 'X' : String(v); };
+ok(ctx.document_('CPF', '52998224725') === '52998224725' && ctx.document_('RG', '24.678.131-' + rgDigit('24678131')) === '24678131' + rgDigit('24678131'), 'CPF e RG válidos aceitos');
+ok([...Array(400).keys()].every(i => { const b = String(10000007 + i * 7919); try { return ctx.document_('RG', b + rgDigit(b)).length === 9; } catch (e) { return false; } }), 'RG com dígito de 0 a 9 e X');
+const bad = (t, d) => { try { ctx.document_(t, d); return false; } catch (e) { return true; } };
+ok(['52998224724', '11111111111', '123', '', null, '5299822472X'].every(d => bad('CPF', d)) && ['246781319'.replace(/.$/, rgDigit('24678131') === '1' ? '2' : '1'), '111111111', '1234567', '', 'XXXXXXXXX', undefined].every(d => bad('RG', d)) && bad('CNH', '52998224725'), 'CPF e RG falsos barrados');
 glpi('push', { entity: school(1, '27054', 'senha-por-google', { version: 'v9', machines: [
   { id: 11, name: 'PC1', status: 'Disponível', base: 'b1', locked: false, type: 'Desktop', move: '' },
   { id: 12, name: 'PC2', status: 'Em manutenção', base: 'b2', locked: true, type: 'Desktop', move: 'tech', where: 'Na assistência técnica' },
@@ -154,14 +160,15 @@ glpi('push', { entity: school(1, '27054', 'senha-por-google', { version: 'v9', m
   { id: 14, name: 'PC4', status: 'Em manutenção', base: 'b4', locked: true, type: 'Desktop', move: 'ure', where: 'Na URE' }] }) });
 let ts = login('27054', 'senha-por-google');
 ok(ts.ok && tr('x', [{ id: 11, base: 'b1' }]).expired, 'transferir exige sessão');
-ok(/onde/.test(tr(ts.token, [{ id: 11, base: 'b1' }], 'casa').error) && /problema/.test(tr(ts.token, [{ id: 11, base: 'b1' }], 'ure', ['inventado']).error) && !tr(ts.token, []).ok, 'transferir: destino, checklist e seleção obrigatórios');
+ok(/onde/.test(tr(ts.token, [{ id: 11, base: 'b1' }], 'casa').error) && /nome completo/.test(tr(ts.token, [{ id: 11, base: 'b1' }], 'ure', { person: 'Ana' }).error) && /nome completo/.test(tr(ts.token, [{ id: 11, base: 'b1' }], 'ure', { person: 'Ana 123' }).error) && /CPF inválido/.test(tr(ts.token, [{ id: 11, base: 'b1' }], 'ure', { doc: '1' }).error) && !tr(ts.token, []).ok, 'transferir: destino, nome, documento e seleção obrigatórios');
 ok(!tr(ts.token, Array.from({ length: 51 }, () => ({ id: 11, base: 'b1' }))).ok, 'transferir: no máximo 50');
 let t0 = tr(ts.token, [{ id: 11, base: 'b1' }, { id: 14, base: 'b4' }]);
 ok(t0.done === 0 && /Na URE/.test(t0.problems[0].error) && glpi('pull', { settings }).moves.length === 0, 'transferir é tudo ou nada');
 ok(tr(ts.token, [{ id: 21, base: 'b1' }]).done === 0 && tr(ts.token, [{ id: 11, base: 'velho' }]).done === 0 && tr(ts.token, [{ id: 11, base: 'b1' }, { id: 11, base: 'b1' }]).done === 0, 'transferir: outra escola, lista velha e repetida barradas');
 const tu = uuid();
-t0 = tr(ts.token, [{ id: 11, base: 'b1' }], 'tech', ['Não liga'], tu);
-ok(t0.done === 1 && tr(ts.token, [{ id: 11, base: 'b1' }], 'tech', ['Não liga'], tu).done === 1 && glpi('pull', { settings }).moves.length === 1, 'transferência registrada; repetir o envio não duplica');
+t0 = tr(ts.token, [{ id: 11, base: 'b1' }], 'tech', {}, tu);
+ok(t0.done === 1 && tr(ts.token, [{ id: 11, base: 'b1' }], 'tech', {}, tu).done === 1 && glpi('pull', { settings }).moves.length === 1, 'transferência registrada; repetir o envio não duplica');
+ok(glpi('pull', { settings }).moves[0].person === 'ANA DE SOUZA' && glpi('pull', { settings }).moves[0].doc === '52998224725' && !JSON.stringify(t0).includes('52998224725'), 'documento vai só para o GLPI, nunca de volta para a página');
 ok(/a caminho/.test(change(ts.token, [{ id: 11, base: 'b1', uuid: uuid() }]).problems[0].error) && tr(ts.token, [{ id: 11, base: 'b1' }]).done === 0, 'máquina em transferência não muda nem transfere de novo');
 const bk = (id, base, status = 'Disponível', problems = []) => change(ts.token, [{ id, base, uuid: uuid() }], status, problems, { back: true });
 ok(/Não está/.test(bk(13, 'b3').problems[0].error) && /Não está/.test(bk(14, 'b4').problems[0].error), 'retorno só de quem está na assistência');
@@ -185,8 +192,9 @@ ok(raw({ action: 'list', token: ts.token }).machines.every(m => Number.isInteger
 glpi('ack', { uuids: glpi('pull', { settings }).idents.map(x => x.uuid) });
 ok(glpi('pull', { settings }).idents.length === 0, 'identificação confirmada sai da fila');
 const fresh = uuid(), fs1 = login('27054', 'senha-por-google');
-raw({ action: 'transfer', token: fs1.token, uuid: fresh, kind: 'ure', problems: ['Não liga'], items: [{ id: 13, base: 'b3' }] });
+raw({ action: 'transfer', token: fs1.token, uuid: fresh, kind: 'ure', items: [{ id: 13, base: 'b3' }], ...WHO });
 const early = al('leo', 'senha-da-ure-7');
+ok(!JSON.stringify(early).includes('52998224725'), 'documento não aparece no acesso da URE');
 ok(early.requests[0].uuid === fresh && early.requests[0].state === 'arriving' && early.requests[0].school === 'EE 1', 'URE vê o pedido na hora, antes do GLPI buscar');
 ok(raw({ action: 'admin_decide', token: early.token, approve: true, requests: [fresh] }).done === 0, 'pedido que o GLPI ainda não conferiu não pode ser decidido');
 glpi('ack', { uuids: [fresh] });
