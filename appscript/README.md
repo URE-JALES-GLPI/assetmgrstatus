@@ -9,7 +9,7 @@ Em **Escolas → Configuração → Transferência para a URE**, informe os e-ma
 
 ## Inventário do mês, termo e painel
 
-- **Inventário do mês:** a escola confirma, uma por uma, o que está lá. A URE acompanha em **Escolas → Inventário do mês**.
+- **Inventário do mês:** só a URE. Em **Sou da URE**, escolha a escola e confirme, uma por uma, o que está lá. No GLPI, acompanhe em **Escolas → Inventário do mês**.
 - **Inservível:** só a URE tira a máquina desse status.
 - **Retirada:** quando o card do Tralla entra na Retirada, a escola recebe um e-mail (uma vez por máquina).
 - **Termo no Assignat-ure:** cadastre uma fonte genérica com identificador `transferencia`, usando a URL e o token de

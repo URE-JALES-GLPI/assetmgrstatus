@@ -8,7 +8,7 @@ if (!defined('GLPI_ROOT')) {
     die("Sorry. You can't access directly to this file");
 }
 
-/** Inventário do mês: a escola confirma, uma por uma, as máquinas que estão lá. E os números do painel da URE. */
+/** Inventário do mês: a URE escolhe a escola e confirma, uma por uma, as máquinas que estão lá. E os números do painel da URE. */
 class RemoteCheck
 {
     public const TABLE = 'glpi_plugin_assetmgrstatus_remote_checks';
@@ -41,13 +41,17 @@ class RemoteCheck
         return $rows;
     }
 
-    /** Confirmações da escola. Repetida não faz nada; máquina de outra escola ou fora é ignorada. */
+    /** Confirmações feitas pela URE na página. Sem acesso válido não entra. Repetida não faz nada; máquina de outra escola ou fora é ignorada. */
     public static function ingest(array $batch): int
     {
         global $DB;
         $month = $batch['month'] ?? null;
         // Aceita o mês anterior: a confirmação do último dia pode chegar depois da virada.
         if (!self::validMonth($month) || !in_array($month, [self::month(), date('Y-m', strtotime('first day of last month'))], true)) {
+            return 0;
+        }
+        if (!RemoteStatus::validAdmin($batch)) {
+            RemoteStatus::log('login', 'Inventário do mês: confirmação descartada, o acesso da URE não vale mais');
             return 0;
         }
         $entityId = (int) ($batch['entity'] ?? -1);
@@ -157,8 +161,9 @@ class RemoteCheck
     public static function stats(array $machines): array
     {
         $schools = [];
-        foreach (self::summary($machines, self::month()) as $s) {
+        foreach (self::summary($machines, self::month()) as $id => $s) {
             unset($s['missing']);
+            $s['id'] = $id;
             $s['status'] = $s['status'] === [] ? new \stdClass() : $s['status'];
             $schools[] = $s;
         }

@@ -358,7 +358,7 @@ $form     = static function (string $action, string $class = '', string $extra =
                 <?php for ($i = 0; $i < 12; $i++): $opt = date('Y-m', strtotime("first day of -$i month")); ?><option value="<?= $opt ?>" <?= $opt === $month ? 'selected' : '' ?>><?= $h(RemoteCheck::monthName($opt)) ?></option><?php endfor; ?>
             </select>
             <b><?= $check ?> de <?= $expect ?> confirmadas (<?= $expect ? floor($check * 100 / $expect) : 0 ?>%)</b></form>
-        <p class="amr-muted">Máquina na URE, na assistência ou não localizada não entra na conta. Nos meses anteriores, a comparação é com as máquinas de hoje.</p>
+        <p class="amr-muted">A confirmação é feita na página, em <b>Sou da URE</b> &gt; Inventário do mês. Máquina na URE, na assistência ou não localizada não entra na conta. Nos meses anteriores, a comparação é com as máquinas de hoje.</p>
         <div class="amr-scroll"><table>
             <tr><th>Escola</th><th>Confirmadas</th><th style="width:40%">Andamento</th><th></th></tr>
             <?php foreach ($sum as $entity => $s): $pct = $s['expected'] ? (int) floor($s['checked'] * 100 / $s['expected']) : 0; ?>

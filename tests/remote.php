@@ -452,7 +452,7 @@ namespace Test {
     $ok($fails(fn () => M::decide($m['id'], true)) !== '' && $gm($u['uuid'])['state'] === 'pending', 'sem permissão não aprova transferência');
     \Session::$rights = true;
     $ok($m['person'] === 'MARIA DA SILVA' && !str_contains(json_encode($DB->t), '52998224725') && M::document($m, true) === 'CPF 529.982.247-25' && M::document($m) === 'CPF 529.***.***-**', 'documento guardado cifrado e mostrado com máscara');
-    $ok(!str_contains(json_encode($pushed), '529') && M::document([]) === '', 'documento não volta para o Google');
+    $ok(!preg_match('~529.|52998224725~', (string) json_encode($pushed)) && M::document([]) === '', 'documento não volta para o Google');
     $rg = M::cleanDocument('RG', '24.678.131-2');
     $ok($rg === '246781312' && M::formatDocument('RG', $rg) === '24.678.131-2' && M::cleanDocument('RG', '24.678.131-4') === '' && M::cleanDocument('RG', '111111111') === '' && M::cleanDocument('CPF', '11111111111') === '', 'RG e CPF conferidos pelo dígito');
     $ok(M::cleanName("josé d'ávila-souza") === "JOSÉ D'ÁVILA-SOUZA" && M::cleanName('Ana B') === '' && M::cleanName('Ana <b>') === '', 'nome completo conferido');
@@ -670,7 +670,9 @@ namespace Test {
     R::sync(true);
 
     // Inventário do mês e painel
-    $ck = static fn (int $ent, array $ids, ?string $month = null): array => ['uuid' => bin2hex(random_bytes(16)), 'entity' => $ent, 'month' => $month ?? date('Y-m'), 'ids' => $ids, 'by' => 'Ana', 'via' => 'CIE 27054'];
+    $ck = static fn (int $ent, array $ids, ?string $month = null): array => ['uuid' => bin2hex(random_bytes(16)), 'entity' => $ent, 'month' => $month ?? date('Y-m'), 'ids' => $ids, 'by' => 'Ana', 'via' => 'URE', 'user' => 7, 'version' => 'v7'];
+    $DB->insert(R::ADMINS, ['users_id' => 7, 'login' => 'leo', 'name' => '', 'salt' => 'x', 'hash' => 'x', 'version' => 'v7']);
+    $ok(C::ingest(['user' => null] + $ck(1, [17])) === 0 && C::ingest(['version' => 'velha'] + $ck(1, [17])) === 0 && C::ingest(['user' => 8] + $ck(1, [17])) === 0, 'confirmação de escola ou acesso vencido não entra');
     $box['checks'] = [$ck(1, [17, 21, 999, 'x', []])];
     R::sync();
     $ok(isset(C::rows(date('Y-m'))[$TYPE . '#17']) && count(C::rows(date('Y-m'))) === 1 && array_column($pushed[1]['machines'], 'checked', 'id')[17] === true && $pushed[1]['month'] === date('Y-m'), 'confirmação guardada só para máquina da escola');
@@ -683,7 +685,16 @@ namespace Test {
     $DB->update(M::MOVES, ['date_request' => date('Y-m-d H:i:s', time() - 40 * 86400)], ['uuid' => $u['uuid']]);
     $away = C::away();
     $ok(count($away) === 1 && C::days($away[0]['since']) >= 39 && $away[0]['school'] === 'EE Um', 'assistência parada aparece com os dias');
-    $DB->insert(R::ADMINS, ['users_id' => 7, 'login' => 'leo', 'name' => '', 'salt' => 'x', 'hash' => 'x', 'version' => 'v7']);
+    R::sync(true);
+    $ok($adminData['stats']['schools'][0]['id'] === 1, 'painel leva o id da escola');
+    $was = $state(17);
+    $mi = $mk(1, 17, 'Não localizado', ['problems' => [], 'reason' => '', 'user' => 7, 'version' => 'velha']);
+    R::ingest($mi);
+    $ok($get($mi['uuid'])['state'] === 'invalid' && $state(17) === $was, 'não achei com acesso vencido não aplica');
+    $mi = $mk(1, 17, 'Não localizado', ['problems' => [], 'reason' => '', 'user' => 7, 'version' => 'v7']);
+    R::ingest($mi);
+    $ok($get($mi['uuid'])['state'] === 'applied' && $get($mi['uuid'])['users_id'] === 7 && $state(17) === 30 && end($DB->t[$HIST])['users_id'] === 7, 'não achei aplica no nome da URE');
+    R::undo($get($mi['uuid'])['id']);
     R::sync(true);
     $ok($adminData['stats']['away'] === $away && array_column($adminData['stats']['schools'], 'checked', 'name')['EE Um'] === 1 && array_sum(array_column($adminData['stats']['problems'], 'count')) > 0, 'painel da URE recebe os números');
     R::removeAdmin(7);

@@ -75,12 +75,16 @@ function public_(body) {
       return adminDecide_(adminSession_(body.token), body);
     case 'admin_undo':
       return adminUndo_(adminSession_(body.token), body);
+    case 'admin_inventory':
+      return adminInventory_(adminSession_(body.token, body.auto === true), body);
+    case 'admin_check':
+      return adminCheck_(adminSession_(body.token), body);
+    case 'admin_missing':
+      return adminMissing_(adminSession_(body.token), body);
     case 'list':
       return list_(session_(body.token, body.auto === true));
     case 'change':
       return change_(session_(body.token), body);
-    case 'check':
-      return check_(session_(body.token), body);
     case 'ident':
       return ident_(session_(body.token), body);
     case 'transfer':
@@ -263,10 +267,15 @@ function list_(session) {
   });
   entity.machines.forEach(function (m) {
     m.ident = numbers[m.id] || 0;
-    m.checked = !!m.checked || !!counted[m.id];
+    // O inventário do mês é só da URE.
+    if (session.admin) {
+      m.checked = !!m.checked || !!counted[m.id];
+    } else {
+      delete m.checked;
+    }
   });
   return {
-    ok: true, idents: true, month: entity.month || '', month_name: entity.month_name || '', school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
+    ok: true, idents: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
     google: session.via.indexOf('Google ') === 0, statuses: settings_().statuses || [],
     need_problems: settings_().need_problems || [], checklists: settings_().problems || {}, machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
   };
@@ -310,34 +319,6 @@ function idents_(entity, box) {
     }
   });
   return numbers;
-}
-
-/** Inventário do mês: confirma as máquinas que estão na escola. Confirmar de novo não muda nada. */
-function check_(session, body) {
-  var uuid = String(body.uuid || '');
-  var ids = (Array.isArray(body.ids) ? body.ids : []).map(Number);
-  if (!/^[a-f0-9]{32}$/.test(uuid) || !ids.length || ids.length > MAX_ITEMS) {
-    throw new Error('Pedido inválido.');
-  }
-  return withLock_(function () {
-    var entity = fresh_(session);
-    var box = outbox_();
-    if (!entity.month || String(body.month || '') !== entity.month) {
-      throw new Error('O mês do inventário mudou. Atualize a página.');
-    }
-    var valid = ids.filter(function (id, i) {
-      return ids.indexOf(id) === i && !box.checks.some(function (b) { return b.entity === entity.id && b.month === entity.month && b.ids.indexOf(id) >= 0; })
-        && entity.machines.some(function (m) { return m.id === id && !m.locked && !m.checked; });
-    });
-    if (valid.length && !box.checks.some(function (b) { return b.uuid === uuid; })) {
-      if (box.checks.length >= MAX_OUTBOX) {
-        throw new Error('Muitas confirmações esperando o GLPI. Tente mais tarde.');
-      }
-      box.checks.push({ uuid: uuid, entity: entity.id, month: entity.month, ids: valid, by: session.name, via: session.via });
-      write_('saida.json', box);
-    }
-    return list_({ entity: entity, name: session.name, via: session.via });
-  });
 }
 
 /** Identificação: número que não se repete na escola. Vale tudo ou nada. */
@@ -548,17 +529,22 @@ function change_(session, body) {
         problems.push({ id: id, name: machine ? machine.name : '', error: problem });
         return;
       }
-      box.changes.push({
+      var change = {
         uuid: uuid, entity: entity.id, school: entity.name, id: id, name: machine.name, from: machine.status, base: machine.base, status: status,
         problems: list, reason: list.join('; '), back: back,
         by: session.name, via: session.via, at: new Date().toISOString()
-      });
+      };
+      if (session.admin) {
+        change.user = session.admin.id;
+        change.version = session.admin.version;
+      }
+      box.changes.push(change);
       done.push(uuid);
     });
     if (done.length) {
       write_('saida.json', box);
     }
-    var data = list_({ entity: entity, name: session.name, via: session.via });
+    var data = list_({ entity: entity, name: session.name, via: session.via, admin: session.admin });
     data.done = done.length;
     data.problems = problems;
     return data;
@@ -658,6 +644,68 @@ function adminUndo_(admin, body) {
     }
     return adminList_(admin);
   });
+}
+
+/** Escola escolhida pela URE: só as que estão no painel. */
+function adminSchool_(admin, body) {
+  var id = Number(body.entity);
+  var known = ((admin_().stats || {}).schools || []).some(function (s) { return s.id === id; });
+  var entity = known ? entity_(id) : null;
+  if (!entity || !entity.month) {
+    throw new Error('Esta escola ainda não chegou do GLPI. Tente em alguns minutos.');
+  }
+  return { entity: entity, name: admin.name || admin.login, via: 'URE', admin: admin };
+}
+
+function adminMachines_(session) {
+  var list = list_(session);
+  return {
+    ok: true, entity: session.entity.id, school: list.school, month: session.entity.month, month_name: session.entity.month_name,
+    machines: list.machines, busy: list.requests.filter(function (r) { return r.state === 'sending' && r.status; }).map(function (r) { return r.id; })
+  };
+}
+
+function adminInventory_(admin, body) {
+  return adminMachines_(adminSchool_(admin, body));
+}
+
+/** Confirma as máquinas que estão na escola. Confirmar de novo não muda nada. */
+function adminCheck_(admin, body) {
+  var uuid = String(body.uuid || '');
+  var ids = (Array.isArray(body.ids) ? body.ids : []).map(Number);
+  if (!/^[a-f0-9]{32}$/.test(uuid) || !ids.length || ids.length > MAX_ITEMS) {
+    throw new Error('Pedido inválido.');
+  }
+  return withLock_(function () {
+    var session = adminSchool_(admin, body);
+    var entity = session.entity;
+    var box = outbox_();
+    if (String(body.month || '') !== entity.month) {
+      throw new Error('O mês do inventário mudou. Escolha a escola de novo.');
+    }
+    var valid = ids.filter(function (id, i) {
+      return ids.indexOf(id) === i && !box.checks.some(function (b) { return b.entity === entity.id && b.month === entity.month && b.ids.indexOf(id) >= 0; })
+        && entity.machines.some(function (m) { return m.id === id && !m.locked && !m.checked; });
+    });
+    if (valid.length && !box.checks.some(function (b) { return b.uuid === uuid; })) {
+      if (box.checks.length >= MAX_OUTBOX) {
+        throw new Error('Muitas confirmações esperando o GLPI. Tente mais tarde.');
+      }
+      box.checks.push({ uuid: uuid, entity: entity.id, month: entity.month, ids: valid, by: session.name, via: 'URE', user: admin.id, version: admin.version });
+      write_('saida.json', box);
+    }
+    return adminMachines_(session);
+  });
+}
+
+/** Não achei: vira Não localizado, no nome da pessoa da URE. */
+function adminMissing_(admin, body) {
+  var session = adminSchool_(admin, body);
+  var result = change_(session, { status: 'Não localizado', items: [body.item] });
+  if (result.problems.length) {
+    throw new Error(result.problems[0].error);
+  }
+  return adminMachines_(adminSchool_(admin, body));
 }
 
 /** Só registra a decisão: quem confere a permissão e aplica é o GLPI. */

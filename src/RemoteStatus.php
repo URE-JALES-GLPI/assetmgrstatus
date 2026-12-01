@@ -408,6 +408,13 @@ class RemoteStatus extends CommonGLPI
     }
 
     /** Decisão tomada na página. Permissão conferida aqui, nunca lá. Repetida não faz nada. */
+    /** Pedido feito pela URE na página: o acesso ainda vale e a pessoa ainda tem permissão? */
+    public static function validAdmin(array $data): bool
+    {
+        $admin = self::admin(is_int($data['user'] ?? null) ? $data['user'] : 0);
+        return $admin !== null && is_string($data['version'] ?? null) && hash_equals((string) $admin['version'], $data['version']);
+    }
+
     private static function ingestDecision(array $d): void
     {
         global $DB;
@@ -817,8 +824,11 @@ class RemoteStatus extends CommonGLPI
         $problems = self::cleanProblems($change['problems'] ?? [], [$machine['type'] ?? '']);
         // Script ainda na versão anterior manda o motivo escrito.
         $reason   = $problems !== [] ? 'Problemas informados: ' . implode('; ', $problems) . '.' : self::text($change['reason'] ?? '', 500);
+        $userId   = isset($change['user']) && self::validAdmin($change) ? (int) $change['user'] : 0;
         $login    = $DB->request(['FROM' => self::LOGINS, 'WHERE' => ['entities_id' => $entityId], 'LIMIT' => 1])->current();
-        if (!is_array($login) || (int) $login['is_active'] !== 1) {
+        if (isset($change['user']) && $userId === 0) {
+            $problem = ['invalid', 'O acesso da URE não vale mais.'];
+        } elseif (!is_array($login) || (int) $login['is_active'] !== 1) {
             $problem = ['invalid', 'O login desta escola está desativado.'];
         } elseif (!in_array($sheet, self::SCHOOL_STATUSES, true)) {
             $problem = ['invalid', 'Status não permitido.'];
@@ -839,7 +849,7 @@ class RemoteStatus extends CommonGLPI
             $problem = ['invalid', 'Já existe um pedido aguardando para esta máquina.'];
         }
         if ($reason === '') {
-            $reason = $back ? 'Voltou da assistência técnica.' : 'Status informado pela escola.';
+            $reason = $back ? 'Voltou da assistência técnica.' : ($userId > 0 ? 'Inventário do mês, feito pela URE.' : 'Status informado pela escola.');
         }
         // Máquina de outra escola: não guarda nome nem status, que voltariam para quem pediu.
         $own = $machine !== null && $machine['entities_id'] === $entityId ? $machine : null;
@@ -849,7 +859,7 @@ class RemoteStatus extends CommonGLPI
             'item_name' => mb_substr($own['name'] ?? '', 0, 255), 'base' => $own['base'] ?? '',
             'status_from' => $own['status'] ?? '', 'status_to' => isset(self::STATUS_MAP[$sheet]) ? $sheet : '',
             'reason' => $reason, 'requester' => self::text($change['by'] ?? '', 255), 'via' => self::text($change['via'] ?? '', 255),
-            'state' => $problem[0] ?? 'applied', 'note' => $problem[1] ?? '', 'users_id' => 0,
+            'state' => $problem[0] ?? 'applied', 'note' => $problem[1] ?? '', 'users_id' => $userId,
             'states_id_before' => $own['states_id'] ?? 0, 'move_items_id' => $problem === null && $back ? (int) $machine['move']['id'] : 0,
             'date_request' => date('Y-m-d H:i:s', $at !== false && $at <= time() + 300 ? $at : time()),
             'date_creation' => date('Y-m-d H:i:s'),
@@ -863,7 +873,7 @@ class RemoteStatus extends CommonGLPI
                 // Voltou da assistência, mas a URE já deu como inservível: confirma só o retorno.
                 if ($error === null && $machine['status'] === self::LOCKED_STATUS) {
                     $DB->update(self::REQUESTS, ['note' => 'Retorno confirmado. Continua Inservível.'], ['id' => $row['id']]);
-                } elseif ($error === null && !self::apply($row, $machine, '', 0, $problems)) {
+                } elseif ($error === null && !self::apply($row, $machine, '', $userId, $problems)) {
                     $error = 'O plugin não aceitou a mudança (máquina em transferência).';
                 }
                 if ($error !== null) {

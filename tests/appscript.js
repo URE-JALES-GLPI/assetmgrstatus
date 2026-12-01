@@ -238,20 +238,31 @@ glpi('push', { entity: school(1, '27054', 'senha-final-um', { version: 'v10', mo
   { id: 2, name: 'B', type: 'Desktop', status: 'Inservível', base: 'y', locked: false, checked: false },
   { id: 3, name: 'C', type: 'Desktop', status: 'Em manutenção', base: 'z', locked: true, move: 'tech', checked: false }] }) });
 c = login('27054', 'senha-final-um');
-ok(c.month === '2026-12' && /só a URE/.test(change(c.token, [{ id: 2, base: 'y', uuid: uuid() }], 'Disponível', []).problems[0].error), 'Inservível não muda pela página');
+ok(c.month === undefined && c.machines[0].checked === undefined && /só a URE/.test(change(c.token, [{ id: 2, base: 'y', uuid: uuid() }], 'Disponível', []).problems[0].error), 'Inservível não muda pela página');
 ok(/só a URE/.test(JSON.stringify(tr(c.token, [{ id: 2, base: 'y' }], 'tech'))), 'Inservível não transfere pela página');
-const cu = uuid(), chk = (ids, u2 = uuid(), month = '2026-12', token = c.token) => raw({ action: 'check', token, uuid: u2, month, ids });
-ok(chk([1], uuid(), '2026-11').ok === false && chk([], uuid()).ok === false && chk('x').ok === false && chk([1], 'x').ok === false && chk([1], uuid(), '2026-12', 'x').expired, 'confirmação malformada, de outro mês ou sem sessão barrada');
+ok(raw({ action: 'check', token: c.token, uuid: uuid(), month: '2026-12', ids: [1] }).ok === false, 'escola não confirma inventário');
+glpi('push_admin', { data: { admins: [adm(7, 'leo', 'senha-da-ure-7')], requests: [], stats: { month: 'dezembro', schools: [{ id: 1, name: 'EE 1' }], away: [], late: 30, problems: [] } } });
+now += 16 * 60000;
+const iv = al('leo', 'senha-da-ure-7'); c = login('27054', 'senha-final-um');
+ok(iv.stats.late === 30 && c.stats === undefined, 'painel só para a URE');
+const cu = uuid(), inv = (action, extra = {}, token = iv.token) => raw({ action, token, entity: 1, ...extra });
+const chk = (ids, u2 = uuid(), month = '2026-12') => inv('admin_check', { uuid: u2, month, ids });
+ok(inv('admin_inventory', {}, c.token).expired && inv('admin_check', { uuid: uuid(), month: '2026-12', ids: [1] }, c.token).expired && inv('admin_missing', {}, c.token).expired, 'sessão de escola não alcança o inventário');
+ok(!inv('admin_inventory', { entity: 2 }).ok && !inv('admin_inventory', { entity: 'x' }).ok && !inv('admin_inventory', { entity: null }).ok, 'só escola do painel');
+ok(inv('admin_inventory').machines.length === 3 && inv('admin_inventory').month === '2026-12', 'URE vê as máquinas da escola');
+ok(!chk([1], uuid(), '2026-11').ok && !chk([]).ok && !chk('x').ok && !chk([1], 'x').ok, 'confirmação malformada ou de outro mês barrada');
 const k1 = chk([1, 1, 3, 21], cu);
 ok(k1.ok && k1.machines.find(m => m.id === 1).checked && !k1.machines.find(m => m.id === 3).checked, 'confirmação aparece na hora, só do que está na escola');
 chk([1], cu); chk([1]);
 let cks = glpi('pull', { settings }).checks;
-ok(cks.length === 1 && cks[0].ids.join() === '1' && cks[0].entity === 1 && cks[0].month === '2026-12', 'confirmação vai para o GLPI uma vez');
+ok(cks.length === 1 && cks[0].ids.join() === '1' && cks[0].entity === 1 && cks[0].user === 7 && cks[0].version === 'a1', 'confirmação vai para o GLPI uma vez, com quem fez');
 glpi('ack', { uuids: [cu] });
 ok(glpi('pull', { settings }).checks.length === 0, 'confirmação recebida sai da fila');
-glpi('push_admin', { data: { admins: [adm(7, 'leo', 'senha-da-ure-7')], requests: [], stats: { month: 'dezembro', schools: [], away: [], late: 30, problems: [] } } });
-now += 16 * 60000;
-ok(al('leo', 'senha-da-ure-7').stats.late === 30 && login('27054', 'senha-final-um').stats === undefined, 'painel só para a URE');
+glpi('pull', { settings: { ...settings, statuses: ['Disponível', 'Danificado', 'Não localizado'] } });
+ok(!inv('admin_missing', { item: { id: 2, base: 'y', uuid: uuid() } }).ok && !inv('admin_missing', { item: { id: 1, base: 'velho', uuid: uuid() } }).ok && !inv('admin_missing').ok, 'não achei: Inservível, lista velha ou vazio barrados');
+const ms = inv('admin_missing', { item: { id: 1, base: 'x', uuid: uuid() } });
+const mc = glpi('pull', { settings }).changes.filter(x => x.user);
+ok(ms.ok && ms.busy.join() === '1' && mc.length === 1 && mc[0].status === 'Não localizado' && mc[0].user === 7 && mc[0].via === 'URE', 'não achei vira Não localizado no nome da URE');
 
 const id = Object.keys(files).find(k => files[k].n === 'saida.json'), old = ctx.DriveApp.getFileById;
 ctx.DriveApp.getFileById = k => { if (k === id) throw new Error('Drive fora'); return old(k); };
