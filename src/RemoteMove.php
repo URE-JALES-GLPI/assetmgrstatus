@@ -193,7 +193,7 @@ class RemoteMove
                 $DB->insert(self::ITEMS, [
                     'moves_id' => $moveId, 'itemtype' => $machine['itemtype'], 'items_id' => $id, 'item_name' => mb_substr($machine['name'], 0, 255),
                     'serial' => mb_substr($machine['serial'], 0, 255), 'category' => mb_substr($categories[$id] ?? $machine['type'], 0, 255),
-                    'base' => $machine['base'], 'status' => $status,
+                    'base' => $machine['base'], 'status' => $status, 'states_id_before' => (int) $machine['states_id'],
                 ]);
             }
             $DB->commit();
@@ -283,6 +283,80 @@ class RemoteMove
         // O card já existe: e-mail que falhar não desfaz a aprovação, a tarefa automática tenta de novo.
         self::sendReport($id);
         return $state;
+    }
+
+    /** Assistência: dá para desfazer enquanto há máquina fora. URE: só a recusa (aprovada já virou card no Tralla). */
+    public static function canUndo(array $move): bool
+    {
+        $recent = strtotime((string) ($move['date_decision'] ?? '') ?: (string) $move['date_creation']) > time() - 48 * 3600;
+        return $recent && ((string) $move['kind'] === 'tech' ? (string) $move['state'] === 'applied'
+            : (string) $move['kind'] === 'ure' && (string) $move['state'] === 'rejected');
+    }
+
+    /**
+     * Assistência técnica: as máquinas ainda fora voltam ao status de antes. URE recusada: volta a
+     * esperar aprovação. Vale tudo ou nada.
+     */
+    public static function undo(int $id, int $userId = 0): string
+    {
+        global $DB;
+        if (!($userId > 0 ? RemoteStatus::userCanManage($userId) : RemoteStatus::canManage())) {
+            throw new RuntimeException('Sem permissão para desfazer transferências das escolas.');
+        }
+        $author = $userId > 0 ? $userId : (int) Session::getLoginUserID();
+        $move   = self::get($id);
+        if ($move === null || !self::canUndo($move)) {
+            throw new RuntimeException('Esta transferência não pode ser desfeita.');
+        }
+        $tech  = (string) $move['kind'] === 'tech';
+        $state = $tech ? 'undone' : 'pending';
+        $DB->beginTransaction();
+        try {
+            $DB->update(self::MOVES, ['state' => $state, 'users_id' => $tech ? $author : 0, 'date_decision' => $tech ? date('Y-m-d H:i:s') : null, 'note' => ''],
+                ['id' => $id, 'state' => (string) $move['state']]);
+            if (RemoteStatus::affectedRows() !== 1) {
+                throw new RuntimeException('Esta transferência já foi desfeita.');
+            }
+            $count = 0;
+            foreach (self::items($id) as $item) {
+                $machine = RemoteStatus::machine((int) $item['items_id']);
+                if ($tech && (string) $item['status'] === 'out') {
+                    $problem = $machine === null || $machine['entities_id'] !== (int) $move['entities_id'] ? 'não está mais nesta escola.'
+                        : RemoteStatus::undoChange((string) $item['itemtype'], (int) $item['items_id'], 'Transferência #' . $id . ',',
+                            (int) ($item['states_id_before'] ?? 0), $author);
+                    $next = 'dropped';
+                } elseif (!$tech && (string) $item['status'] === 'dropped') {
+                    $problem = RemoteStatus::problem($machine, (int) $move['entities_id'], (string) $item['base'])[1] ?? null;
+                    $next = 'waiting';
+                } else {
+                    continue;
+                }
+                if ($problem !== null) {
+                    throw new RuntimeException('Não desfeito: ' . $item['item_name'] . ': ' . $problem);
+                }
+                $DB->update(self::ITEMS, ['status' => $next], ['id' => (int) $item['id']]);
+                $count++;
+            }
+            if ($count === 0) {
+                throw new RuntimeException('Não desfeito: todas as máquinas já voltaram.');
+            }
+            $DB->commit();
+        } catch (Throwable $e) {
+            $DB->rollBack();
+            throw $e;
+        }
+        return $state;
+    }
+
+    /** O retorno foi desfeito: a máquina continua na assistência. */
+    public static function reopenItem(int $itemId): void
+    {
+        global $DB;
+        $item = $DB->request(['FROM' => self::ITEMS, 'WHERE' => ['id' => $itemId], 'LIMIT' => 1])->current();
+        if (is_array($item)) {
+            $DB->update(self::ITEMS, ['status' => 'out', 'status_back' => '', 'date_back' => null], ['id' => $itemId]);
+            $DB->update(self::MOVES, ['state' => 'applied'], ['id' => (int) $item['moves_id'], 'state' => 'done']);
+        }
     }
 
     private static function makeCard(array $move, array $assets, int $author): int

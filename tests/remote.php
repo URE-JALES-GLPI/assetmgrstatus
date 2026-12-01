@@ -61,6 +61,10 @@ namespace {
         public function request(array $q): Rows
         {
             $rows = array_values(array_filter($this->t[$q['FROM']] ?? [], fn ($r) => $this->match($r, $q['WHERE'] ?? [])));
+            if (($q['ORDER'][0] ?? '') === 'date_creation DESC') {
+                $rows = array_reverse($rows);
+                usort($rows, fn ($x, $y) => strcmp($y['date_creation'], $x['date_creation']));
+            }
             if (($q['ORDER'][0] ?? '') === 'id DESC') {
                 $rows = array_reverse($rows);
             }
@@ -83,7 +87,7 @@ namespace {
             if (str_ends_with($t, '_remote_moves')) {
                 $v += ['tralla_cards_id' => 0, 'report_sent_at' => null, 'report_error' => '', 'report_to' => '', 'date_decision' => null];
             } elseif (str_ends_with($t, '_move_items')) {
-                $v += ['status_back' => ''];
+                $v += ['status_back' => '', 'states_id_before' => 0];
             }
             $this->t[$t][] = $v + ['pushed_sha' => '', 'transfer_status' => null, 'id' => count($this->t[$t] ?? []) + 1];
             return true;
@@ -514,6 +518,85 @@ namespace Test {
     $box['decisions'] = [['uuid' => bin2hex(random_bytes(16)), 'request' => $u['uuid'], 'approve' => true, 'note' => '', 'user' => 7, 'version' => 'v7']];
     R::sync();
     $ok($gm($u['uuid'])['state'] === 'applied' && count($cards) === 2 && $cards[1][3] === 7 && count($mails) === 2, 'aprovar pela página cria card e envia relatório');
+    \Session::$user = 7;
+    R::removeAdmin(7);
+    R::sync(true);
+
+    // Desfazer
+    $ds = static fn (array $x): array => $x + ['uuid' => bin2hex(random_bytes(16)), 'undo' => true, 'approve' => false, 'note' => '', 'user' => 7, 'version' => 'v7'];
+    $DB->update('glpi_assets_assets', ['states_id' => 30], ['id' => 15]);
+    R::sync(true);
+    $c = $mk(1, 15, 'Danificado', ['problems' => ['Não liga'], 'reason' => '']);
+    R::ingest($c);
+    $rid = $get($c['uuid'])['id'];
+    \Session::$rights = false;
+    $ok($fails(fn () => R::undo($rid)) !== '' && $state(15) === 10, 'sem permissão não desfaz');
+    \Session::$rights = true;
+    $ok(R::undo($rid) === 'undone' && $state(15) === 30 && $get($c['uuid'])['state'] === 'undone', 'desfazer devolve o estado exato de antes');
+    $ok($fails(fn () => R::undo($rid)) !== '', 'desfazer duas vezes não faz nada');
+    R::sync(true);
+    $a1 = $mk(1, 15, 'Danificado', ['problems' => ['Não liga'], 'reason' => '']);
+    R::ingest($a1);
+    R::sync(true);
+    $a2 = $mk(1, 15, 'Disponível', ['reason' => '']);
+    R::ingest($a2);
+    $ok(str_contains($fails(fn () => R::undo($get($a1['uuid'])['id'])), 'já mudou') && $get($a1['uuid'])['state'] === 'applied', 'não desfaz por cima de mudança mais nova');
+    $ok(R::undo($get($a2['uuid'])['id']) === 'undone' && $state(15) === 10 && R::undo($get($a1['uuid'])['id']) === 'undone' && $state(15) === 30, 'desfaz da mais nova para a mais antiga');
+    R::sync(true);
+    $c = $mk(1, 15, 'Danificado', ['problems' => ['Não liga'], 'reason' => '']);
+    R::ingest($c);
+    $DB->update('glpi_plugin_assetmgrstatus_histories', ['date_creation' => date('Y-m-d H:i:s', time() - 49 * 3600)], ['items_id' => 15]);
+    $ok(str_contains($fails(fn () => R::undo($get($c['uuid'])['id'])), '48 horas') && $state(15) === 10, 'depois de 48 horas não desfaz');
+    R::sync(true);
+    $u = $mv(1, [15, 16], 'tech');
+    M::ingest($u);
+    $before15 = 10;
+    $ok($state(15) === 16 && M::undo($gm($u['uuid'])['id']) === 'undone' && $state(15) === $before15 && M::openItems() === array_filter(M::openItems(), fn ($o) => $o['moves_id'] !== $gm($u['uuid'])['id']), 'desfazer assistência devolve o status e destrava as máquinas');
+    R::sync(true);
+    $u = $mv(1, [15, 16], 'tech');
+    M::ingest($u);
+    R::sync(true);
+    $x = $mk(1, 15, 'Disponível', ['back' => true, 'reason' => '']);
+    R::ingest($x);
+    $x2 = $mk(1, 16, 'Disponível', ['back' => true, 'reason' => '']);
+    R::ingest($x2);
+    $ok($gm($u['uuid'])['state'] === 'done' && R::undo($get($x['uuid'])['id']) === 'undone' && $gm($u['uuid'])['state'] === 'applied' && isset(M::openItems()[$TYPE . '#15']) && $state(15) === 16, 'desfazer o retorno volta a máquina para a assistência');
+    $ok(str_contains($fails(fn () => R::undo($get($x['uuid'])['id'])), 'não pode'), 'retorno desfeito não desfaz de novo');
+    $x = $mk(1, 15, 'Disponível', ['back' => true, 'reason' => '']);
+    R::sync(true);
+    $x['base'] = $base(15);
+    R::ingest($x);
+    $ok($gm($u['uuid'])['state'] === 'done' && $fails(fn () => M::undo($gm($u['uuid'])['id'])) !== '', 'assistência já concluída não é desfeita');
+    R::sync(true);
+    $u = $mv(1, [15], 'ure');
+    M::ingest($u);
+    M::decide($gm($u['uuid'])['id'], false, 'sem querer');
+    $ok(M::undo($gm($u['uuid'])['id']) === 'pending' && isset(M::openItems()[$TYPE . '#15']), 'desfazer recusa volta a esperar aprovação');
+    $nc = count($cards);
+    M::decide($gm($u['uuid'])['id'], true);
+    $ok(count($cards) === $nc + 1 && !M::canUndo($gm($u['uuid'])) && $fails(fn () => M::undo($gm($u['uuid'])['id'])) !== '', 'transferência aprovada, com card, não é desfeita');
+    $open = false;
+    R::sync(true);
+    // pela página
+    $DB->insert(R::ADMINS, ['users_id' => 7, 'login' => 'leo', 'name' => '', 'salt' => 'x', 'hash' => 'x', 'version' => 'v7']);
+    $c = $mk(1, 15, 'Danificado', ['problems' => ['Não liga'], 'reason' => '']);
+    R::ingest($c);
+    R::sync(true);
+    $ok(array_column($adminData['requests'], 'undo', 'uuid')[$c['uuid']] === true, 'página da URE sabe o que pode desfazer');
+    \Session::$user = 0;
+    $box['decisions'] = [$ds(['request' => $c['uuid'], 'user' => 8, 'version' => 'v8'])];
+    R::sync();
+    $ok($get($c['uuid'])['state'] === 'applied', 'usuário sem permissão não desfaz pela página');
+    $d = $ds(['request' => $c['uuid']]);
+    $box['decisions'] = [$d, $d];
+    R::sync();
+    $ok($get($c['uuid'])['state'] === 'undone' && $get($c['uuid'])['users_id'] === 7 && end($DB->t[$HIST])['users_id'] === 7, 'desfazer pela página vale no nome de quem pediu');
+    $c = $mk(1, 15, 'Danificado', ['problems' => ['Não liga'], 'reason' => '', 'base' => array_column($pushed[1]['machines'], 'base', 'id')[15]]);
+    R::ingest($c);
+    $DB->update('glpi_assets_assets', ['states_id' => 9], ['id' => 15]);
+    $box['decisions'] = [$ds(['request' => $c['uuid']])];
+    R::sync();
+    $ok($get($c['uuid'])['state'] === 'applied' && str_contains($get($c['uuid'])['note'], 'Não desfeito'), 'o motivo de não desfazer aparece no pedido');
     \Session::$user = 7;
     R::removeAdmin(7);
     R::sync(true);

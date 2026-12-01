@@ -81,6 +81,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $flash((string) $move['report_error'] === '' ? 'Relatório enviado para ' . $move['report_to'] . '.'
                     : 'O relatório não foi enviado (' . $move['report_error'] . '). A tarefa automática tenta de novo.', (string) $move['report_error'] === '' ? INFO : WARNING);
             }
+        } elseif ($action === 'undo' || $action === 'undo_move') {
+            $state = $action === 'undo' ? RemoteStatus::undo((int) ($_POST['id'] ?? 0)) : RemoteMove::undo((int) ($_POST['id'] ?? 0));
+            $flash($state === 'pending' ? 'Recusa desfeita: a transferência voltou a esperar aprovação.' : 'Mudança desfeita.');
         } elseif ($action === 'report') {
             $ok   = RemoteMove::sendReport((int) ($_POST['id'] ?? 0));
             $move = RemoteMove::get((int) ($_POST['id'] ?? 0));
@@ -273,7 +276,8 @@ $form     = static function (string $action, string $class = '', string $extra =
                 <td><?= $h(RemoteMove::KINDS[$m['kind']] ?? '') ?></td>
                 <td><?php foreach (RemoteMove::items((int) $m['id']) as $i): ?><div><?= $h($i['item_name']) ?> <small><?= $h(['waiting' => 'aguardando', 'out' => 'fora', 'back' => 'voltou' . ($i['status_back'] !== '' ? ': ' . $i['status_back'] : ''), 'dropped' => 'não foi'][$i['status']] ?? '') ?></small></div><?php endforeach; ?></td>
                 <td><?= $h($m['requester']) ?><?php if ((string) $m['person'] !== ''): ?><br><small>Responsável: <?= $h($m['person']) ?> · <?= $h(RemoteMove::document($m)) ?></small><?php endif; ?></td>
-                <td><span class="amr-pill <?= $h($m['state']) ?>"><?= $h(RemoteStatus::STATES[$m['state']] ?? $m['state']) ?></span><?php if ((string) $m['note'] !== ''): ?><br><small><?= $h($m['note']) ?></small><?php endif; ?></td>
+                <td><span class="amr-pill <?= $h($m['state']) ?>"><?= $h(RemoteStatus::STATES[$m['state']] ?? $m['state']) ?></span><?php if ((string) $m['note'] !== ''): ?><br><small><?= $h($m['note']) ?></small><?php endif; ?>
+                    <?php if (RemoteMove::canUndo($m)): ?><?= $form('undo_move', '', 'onsubmit="return confirm(\'Desfazer esta transferência?\')"') ?><input type="hidden" name="id" value="<?= (int) $m['id'] ?>"><button class="btn btn-sm btn-outline-secondary"><i class="ti ti-arrow-back-up"></i>&nbsp;Desfazer</button></form><?php endif; ?></td>
                 <td><?php if ((int) $m['tralla_cards_id'] > 0): ?><a href="<?= $h($base) ?>?report=<?= (int) $m['id'] ?>" target="_blank">Ver PDF</a><br>
                     <small><?= $m['report_sent_at'] ? 'Enviado para ' . $h($m['report_to']) : 'Não enviado: ' . $h($m['report_error']) ?></small>
                     <button type="submit" class="btn btn-sm btn-link" form="amr-report-<?= (int) $m['id'] ?>">Enviar de novo</button><?php else: ?>—<?php endif; ?></td></tr>
@@ -322,7 +326,8 @@ $form     = static function (string $action, string $class = '', string $extra =
                 <td><?= $h($r['requester']) ?><br><small><?= $h($r['via']) ?></small></td>
                 <td><span class="amr-pill <?= $h($r['state']) ?>"><?= $h(RemoteStatus::STATES[$r['state']] ?? $r['state']) ?></span>
                     <?php if ($r['users_id']): ?><br><small><?= $h(getUserName((int) $r['users_id'])) ?> · <?= $date($r['date_decision']) ?></small><?php endif; ?>
-                    <?php if ($r['note'] !== ''): ?><br><small><?= $h($r['note']) ?></small><?php endif; ?></td>
+                    <?php if ($r['note'] !== ''): ?><br><small><?= $h($r['note']) ?></small><?php endif; ?>
+                    <?php if (RemoteStatus::canUndo($r)): ?><?= $form('undo', '', 'onsubmit="return confirm(\'Desfazer esta mudança?\')"') ?><input type="hidden" name="id" value="<?= (int) $r['id'] ?>"><button class="btn btn-sm btn-outline-secondary"><i class="ti ti-arrow-back-up"></i>&nbsp;Desfazer</button></form><?php endif; ?></td>
             </tr>
             <?php endforeach; ?>
         </table></div>

@@ -49,7 +49,7 @@ const login = (cie, password, name = 'Ana Souza') => raw({ action: 'login', cie,
 ok(/incorretos/.test(login('27054', 'errada').error), 'senha errada');
 ok(login('99999', 'errada').error === login('27066', 'errada').error, 'CIE inexistente responde igual à senha errada');
 ok(/incorretos/.test(login('27054', 'senha-da-dois').error), 'senha de outra escola não serve');
-ok(/sobrenome/.test(login('27054', 'senha-da-um', 'Ana').error), 'exige nome e sobrenome');
+ok(raw({ action: 'login', cie: '27054', password: 'senha-da-um' }).name === 'EE 1', 'entra só com CIE e senha, sem nome');
 const z = login('0027054', 'senha-da-um');
 ok(z.ok && z.school === 'EE 1' && /incorretos/.test(login('270540', 'senha-da-um').error) && /incorretos/.test(login('000', 'senha-da-um').error), 'CIE com zero na frente entra na mesma escola');
 glpi('push', { entity: school(3, '049700', 'senha-da-tres') });
@@ -72,7 +72,7 @@ ok(/problema/.test(raw({ action: 'change', token: a.token, status: 'Danificado',
 ok(a.need_problems[0] === 'Danificado' && a.checklists.Desktop.length === 2 && change(a.token, [{ id: 11, base: 'velho', uuid: uuid() }]).checklists.Desktop.length === 2, 'a página recebe as checklists, também depois de mudar');
 ok(/já está/i.test(change(a.token, [{ id: 11, base: 'b1', uuid: uuid() }], 'Disponível').problems[0].error), 'mesmo status barrado');
 ok(!change(a.token, Array.from({ length: 51 }, () => ({ id: 11, base: 'b1', uuid: uuid() }))).ok, 'no máximo 50 por vez');
-ok(glpi('pull', { settings }).events.some(e => e.text === 'Ana Souza entrou com o CIE 27054 (EE 1)'), 'cada entrada vai para o log com nome, CIE e escola');
+ok(glpi('pull', { settings }).events.some(e => e.text === 'EE 1 entrou com o CIE 27054'), 'cada entrada vai para o log com escola e CIE');
 const sent = change(a.token, [{ id: 11, base: 'b1', uuid: u }]);
 ok(sent.done === 1 && sent.requests[0].state === 'sending' && glpi('pull', { settings }).changes[0].problems[0] === 'Não liga', 'mudança registrada com os problemas');
 ok(sent.machines[0].status === 'Disponível', 'o status só muda quando o GLPI aplica');
@@ -82,7 +82,7 @@ const b = login('27066', 'senha-da-dois');
 ok(b.requests.length === 0, 'uma escola não vê pedidos da outra');
 
 const pulled = glpi('pull', { settings });
-ok(pulled.changes[0].entity === 1 && pulled.changes[0].by === 'Ana Souza' && pulled.changes[0].via === 'CIE 27054', 'GLPI recebe quem pediu');
+ok(pulled.changes[0].entity === 1 && pulled.changes[0].by === 'EE 1' && pulled.changes[0].via === 'CIE 27054', 'GLPI recebe quem pediu');
 ok(glpi('pull', { settings }).changes.length === 1, 'sem confirmação, o GLPI recebe de novo');
 glpi('push', { entity: school(1, '27054', 'senha-da-um', { requests: [{ uuid: u, id: 11, name: 'PC1', status: 'Danificado', reason: 'x', by: 'Ana Souza', state: 'pending', note: '', at: '2026-01-01 10:00:00' }] }) });
 ok(raw({ action: 'list', token: a.token }).requests.length === 1, 'pedido não aparece duas vezes entre receber e confirmar');
@@ -213,6 +213,13 @@ ok(ds.length === 1 && ds[0].user === 7 && ds[0].version === 'a1' && ds[0].approv
 glpi('ack', { uuids: [ds[0].uuid] });
 ok(glpi('pull', { settings }).decisions.length === 0, 'decisão confirmada sai da fila');
 ok(raw({ action: 'push_admin', data: { admins: [] } }).ok === false && raw({ action: 'admin_list', token: ad2.token }).ok, 'página não grava administradores');
+const un = (u, token = ad2.token) => raw({ action: 'admin_undo', token, request: u });
+glpi('push_admin', { data: { admins: [adm(7, 'leo', 'senha-da-ure-7')], requests: [{ ...rq(r1, 'applied'), undo: true }, { ...rq(r2, 'applied'), undo: false }, rq(r3, 'applied')] } });
+ok(un(r1, 'x').expired && un(r1, school1.token).expired && !un(r2).ok && !un(r3).ok && !un(uuid()).ok, 'desfazer: só a URE e só o que o GLPI permite');
+const ur = un(r1);
+ok(ur.ok && ur.requests.find(r => r.uuid === r1).state === 'undoing' && un(r1).ok && glpi('pull', { settings }).decisions.length === 1, 'desfazer registrado uma vez só');
+ok(glpi('pull', { settings }).decisions[0].undo === true && glpi('pull', { settings }).decisions[0].user === 7, 'desfazer vai para o GLPI com quem pediu');
+glpi('ack', { uuids: glpi('pull', { settings }).decisions.map(x => x.uuid) });
 glpi('push_admin', { data: { admins: [adm(7, 'leo', 'senha-da-ure-7', 'a2')], requests: [] } });
 ok(raw({ action: 'admin_list', token: ad2.token }).expired, 'trocar a senha da URE derruba a sessão');
 for (let i = 0; i < 5; i++) al('leo', 'chute' + i);

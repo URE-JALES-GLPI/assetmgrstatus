@@ -82,6 +82,7 @@ class RemoteStatus extends CommonGLPI
         'conflict' => 'Conflito',
         'invalid'  => 'Não aceito',
         'done'     => 'Concluída',
+        'undone'   => 'Desfeito',
     ];
 
     /** @var null|callable Troca a conexão nos testes. */
@@ -427,6 +428,19 @@ class RemoteStatus extends CommonGLPI
             self::log('login', $who . 'decisão descartada, acesso ou pedido não vale mais', $d['uuid']);
             return;
         }
+        if (($d['undo'] ?? null) === true) {
+            $table = is_array($move) ? RemoteMove::MOVES : self::REQUESTS;
+            $row   = is_array($move) ? $move : $request;
+            try {
+                $result = self::STATES[is_array($move) ? RemoteMove::undo((int) $move['id'], $userId) : self::undo((int) $request['id'], $userId)];
+            } catch (RuntimeException $e) {
+                // Aparece no pedido, para quem clicou saber por que não deu.
+                $result = $e->getMessage();
+                $DB->update($table, ['note' => self::text($result, 500)], ['id' => (int) $row['id']]);
+            }
+            self::log('login', $who . 'desfazer ' . (is_array($move) ? 'transferência #' : 'pedido #') . $row['id'] . ': ' . $result, $d['uuid']);
+            return;
+        }
         if (!$approve && $note === '') {
             self::log('login', $who . 'recusa sem motivo descartada', $d['uuid']);
             return;
@@ -456,20 +470,20 @@ class RemoteStatus extends CommonGLPI
         if ($admins !== []) {
             $schools = self::names('glpi_entities');
             $map     = self::statusMap();
-            foreach ([['pending', 1000], [['applied', 'rejected', 'conflict', 'invalid'], 60]] as [$state, $limit]) {
+            foreach ([['pending', 1000], [['applied', 'rejected', 'conflict', 'invalid', 'undone'], 60]] as [$state, $limit]) {
                 foreach ($DB->request(['FROM' => self::REQUESTS, 'WHERE' => ['state' => $state], 'ORDER' => ['id DESC'], 'LIMIT' => $limit]) as $r) {
                     $requests[] = ['uuid' => (string) $r['uuid'], 'number' => (int) $r['id'], 'school' => $schools[(int) $r['entities_id']] ?? '',
                         'name' => (string) $r['item_name'], 'from' => (string) $r['status_from'], 'status' => (string) $r['status_to'],
                         'plugin' => MaintenanceRecord::getStatusLabel($map[$r['status_to']] ?? ''), 'reason' => (string) $r['reason'],
                         'by' => (string) $r['requester'], 'via' => (string) $r['via'], 'state' => (string) $r['state'], 'note' => (string) $r['note'],
-                        'at' => (string) $r['date_request']];
+                        'undo' => self::canUndo($r), 'at' => (string) $r['date_request']];
                 }
             }
             $moves = [];
-            foreach ([['pending', 500], [['applied', 'rejected', 'conflict', 'invalid', 'done'], 40]] as [$state, $limit]) {
+            foreach ([['pending', 500], [['applied', 'rejected', 'conflict', 'invalid', 'done', 'undone'], 40]] as [$state, $limit]) {
                 foreach ($DB->request(['FROM' => RemoteMove::MOVES, 'WHERE' => ['state' => $state], 'ORDER' => ['id DESC'], 'LIMIT' => $limit]) as $m) {
                     $items = RemoteMove::items((int) $m['id']);
-                    $moves[] = ['uuid' => (string) $m['uuid'], 'number' => (int) $m['id'], 'move' => true, 'kind' => (string) $m['kind'],
+                    $moves[] = ['uuid' => (string) $m['uuid'], 'number' => (int) $m['id'], 'move' => true, 'undo' => RemoteMove::canUndo($m), 'kind' => (string) $m['kind'],
                         'school' => $schools[(int) $m['entities_id']] ?? '', 'name' => 'Transferir ' . count($items) . ' para ' . (RemoteMove::KINDS[$m['kind']] ?? '?'),
                         'items' => array_map(static fn (array $i): string => $i['item_name'] . ((string) $i['category'] !== '' ? ' (' . $i['category'] . ')' : ''), $items),
                         'reason' => (string) $m['reason'], 'person' => (string) $m['person'], 'by' => (string) $m['requester'], 'via' => (string) $m['via'], 'state' => (string) $m['state'],
@@ -618,7 +632,7 @@ class RemoteStatus extends CommonGLPI
             $itemtype = self::itemtype($type);
             $record   = $records[$itemtype . '#' . $id] ?? null;
             $result[$id] = [
-                'id' => $id, 'entities_id' => (int) $asset['entities_id'], 'itemtype' => $itemtype,
+                'states_id' => (int) $asset['states_id'], 'id' => $id, 'entities_id' => (int) $asset['entities_id'], 'itemtype' => $itemtype,
                 'name' => (string) $asset['name'], 'serial' => (string) $asset['serial'],
                 'ident' => $idents[$itemtype . '#' . $id] ?? 0,
                 'control' => (string) $asset['otherserial'], 'type' => $labels[$type]['label'],
@@ -830,6 +844,7 @@ class RemoteStatus extends CommonGLPI
             'status_from' => $own['status'] ?? '', 'status_to' => isset(self::STATUS_MAP[$sheet]) ? $sheet : '',
             'reason' => $reason, 'requester' => self::text($change['by'] ?? '', 255), 'via' => self::text($change['via'] ?? '', 255),
             'state' => $problem[0] ?? 'applied', 'note' => $problem[1] ?? '', 'users_id' => 0,
+            'states_id_before' => $own['states_id'] ?? 0, 'move_items_id' => $problem === null && $back ? (int) $machine['move']['id'] : 0,
             'date_request' => date('Y-m-d H:i:s', $at !== false && $at <= time() + 300 ? $at : time()),
             'date_creation' => date('Y-m-d H:i:s'),
         ];
@@ -971,6 +986,72 @@ class RemoteStatus extends CommonGLPI
         );
     }
 
+    /** Só o que ainda pode dar certo aparece com o botão; a conferência de verdade é em undo(). */
+    public static function canUndo(array $request): bool
+    {
+        return (string) $request['state'] === 'applied' && strtotime((string) ($request['date_decision'] ?? '') ?: (string) $request['date_creation']) > time() - 48 * 3600;
+    }
+
+    /** Última mudança da máquina, se for exatamente a que tem esta marca e ainda der para desfazer. */
+    public static function undoChange(string $itemtype, int $itemsId, string $mark, int $statesBefore, int $author): ?string
+    {
+        $last = MaintenanceRecord::getUndoableChange($itemtype, $itemsId);
+        if ($last === null) {
+            return 'passou das 48 horas ou não há mudança para desfazer.';
+        }
+        if (!str_contains((string) $last['reason'], $mark)) {
+            return 'o status já mudou de novo depois disso.';
+        }
+        return MaintenanceRecord::undoLastChange($itemtype, $itemsId, $statesBefore, $author) ? null : 'o plugin não conseguiu desfazer.';
+    }
+
+    /** Desfaz uma mudança de status da escola, se nada mexeu na máquina depois. */
+    public static function undo(int $id, int $userId = 0): string
+    {
+        global $DB;
+        if (!($userId > 0 ? self::userCanManage($userId) : self::canManage())) {
+            throw new RuntimeException('Sem permissão para desfazer mudanças das escolas.');
+        }
+        $author  = $userId > 0 ? $userId : (int) Session::getLoginUserID();
+        $request = $DB->request(['FROM' => self::REQUESTS, 'WHERE' => ['id' => $id], 'LIMIT' => 1])->current();
+        if (!is_array($request) || (string) $request['state'] !== 'applied') {
+            throw new RuntimeException('Esta mudança não pode ser desfeita.');
+        }
+        $machine = self::machine((int) $request['items_id']);
+        $problem = null;
+        if ($machine === null || $machine['entities_id'] !== (int) $request['entities_id']) {
+            $problem = 'a máquina não está mais nesta escola.';
+        } elseif ($machine['locked']) {
+            $problem = 'a máquina está em transferência.';
+        } elseif ($machine['status'] !== (string) $request['status_to']) {
+            $problem = 'o status já mudou de novo depois disso.';
+        }
+        if ($problem !== null) {
+            throw new RuntimeException('Não desfeito: ' . $problem);
+        }
+        $DB->beginTransaction();
+        try {
+            $DB->update(self::REQUESTS, ['state' => 'undone', 'users_id' => $author, 'date_decision' => date('Y-m-d H:i:s')], ['id' => $id, 'state' => 'applied']);
+            if (self::affectedRows() !== 1) {
+                throw new RuntimeException('Esta mudança já foi desfeita.');
+            }
+            $problem = self::undoChange((string) $request['itemtype'], (int) $request['items_id'], 'Pedido da escola #' . $id . ' (',
+                (int) ($request['states_id_before'] ?? 0), $author);
+            if ($problem !== null) {
+                throw new RuntimeException('Não desfeito: ' . $problem);
+            }
+            // Era a volta da assistência: a máquina volta a ficar "na assistência".
+            if ((int) ($request['move_items_id'] ?? 0) > 0) {
+                RemoteMove::reopenItem((int) $request['move_items_id']);
+            }
+            $DB->commit();
+        } catch (Throwable $e) {
+            $DB->rollBack();
+            throw $e;
+        }
+        return 'undone';
+    }
+
     public static function pendingCount(): int
     {
         try {
@@ -1034,7 +1115,7 @@ class RemoteStatus extends CommonGLPI
         }
         $requests = [];
         // Os pendentes vão sempre, mesmo os antigos: é o que impede pedido repetido na página.
-        foreach ([['pending', 1000], [['applied', 'rejected', 'conflict', 'invalid'], 80]] as [$state, $limit]) {
+        foreach ([['pending', 1000], [['applied', 'rejected', 'conflict', 'invalid', 'undone'], 80]] as [$state, $limit]) {
             foreach ($DB->request([
                 'FROM' => self::REQUESTS, 'WHERE' => ['entities_id' => (int) $login['entities_id'], 'state' => $state],
                 'ORDER' => ['id DESC'], 'LIMIT' => $limit,
@@ -1044,7 +1125,7 @@ class RemoteStatus extends CommonGLPI
                     'state' => (string) $r['state'], 'note' => (string) $r['note'], 'at' => (string) $r['date_request']];
             }
         }
-        foreach ([['pending', 500], [['applied', 'rejected', 'conflict', 'invalid', 'done'], 40]] as [$state, $limit]) {
+        foreach ([['pending', 500], [['applied', 'rejected', 'conflict', 'invalid', 'done', 'undone'], 40]] as [$state, $limit]) {
             foreach ($DB->request(['FROM' => RemoteMove::MOVES, 'WHERE' => ['entities_id' => (int) $login['entities_id'], 'state' => $state],
                 'ORDER' => ['id DESC'], 'LIMIT' => $limit]) as $m) {
                 $items = RemoteMove::items((int) $m['id']);

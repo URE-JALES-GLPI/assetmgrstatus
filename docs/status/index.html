@@ -121,7 +121,6 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     <form id="loginForm">
       <h1>Máquinas da escola</h1><p class="lead">Entre com o CIE e a senha da sua escola.</p>
       <p class="msg" id="loginMsg" role="alert" hidden></p>
-      <label class="field"><span>Seu nome e sobrenome</span><input id="fName" autocomplete="name" maxlength="120" required></label>
       <label class="field"><span>CIE da escola</span><input id="fCie" inputmode="numeric" autocomplete="username" maxlength="10" required></label>
       <div class="field"><label for="fPass"><span>Senha da escola</span></label><div class="eye"><input id="fPass" type="password" autocomplete="current-password" maxlength="100" required><button type="button" data-eye="fPass" aria-label="Mostrar senha">Mostrar</button></div></div>
       <button class="btn" id="loginBtn">Entrar</button>
@@ -142,7 +141,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
 <section id="adm" hidden>
   <div class="top"><div class="wrap">
     <div class="bar"><div class="brand"><img class="logoL" alt="Unidade Regional de Ensino de Jales" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><img class="logoD" alt="Unidade Regional de Ensino de Jales" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></div><div class="id"><h1>Transferências das escolas</h1><div class="meta" id="aWho"></div></div><div class="tools"><button class="btn ghost" id="aNow" title="Atualizar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6m2-12v6h-6"/></svg><span>Atualizar</span></button><button class="btn ghost" id="aExit" title="Sair"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8M10 12h11m-4-4 4 4-4 4"/></svg><span>Sair</span></button></div></div>
-    <div class="tabs" role="tablist"><button role="tab" id="aTabP" aria-selected="true">Aguardando</button><button role="tab" id="aTabD" aria-selected="false">Decididos</button></div>
+    <div class="tabs" role="tablist"><button role="tab" id="aTabP" aria-selected="true">Aguardando</button><button role="tab" id="aTabD" aria-selected="false">Histórico</button></div>
   </div></div>
   <main>
     <p class="msg" id="aMsg" role="status" hidden></p>
@@ -154,7 +153,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
 
 <dialog id="aDlg" aria-labelledby="aTitle"><form id="aForm">
   <h2 id="aTitle"></h2><p class="note" id="aSub"></p>
-  <label class="field"><span id="aNoteLabel"></span><textarea id="aNote" rows="3" maxlength="300"></textarea></label>
+  <label class="field" id="aNoteBox"><span id="aNoteLabel"></span><textarea id="aNote" rows="3" maxlength="300"></textarea></label>
   <p class="msg" id="aDlgMsg" role="alert" hidden></p>
   <div class="two"><button type="button" class="btn ghost" id="aCancel">Cancelar</button><button class="btn" id="aSend"></button></div>
 </form></dialog>
@@ -220,7 +219,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   var SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxarS1iMBFgXqoqzLa5fH12jSZbK87Mv2HFPfesw8aSNIEaYTcAu9dAo_vF4wBPz2yCCw/exec';
 
   var TONES = { 'Disponível': 't-ok', 'Danificado': 't-bad', 'Inservível': 't-bad', 'Chamado aberto': 't-warn', 'Em manutenção': 't-warn', 'Aguardando peça': 't-vio' };
-  var STATES = { pending: ['Aguardando aprovação', 't-warn'], sending: ['Enviando ao GLPI…', 't-warn'], done: ['Concluída', 't-ok'], applied: ['Aplicado', 't-ok'], rejected: ['Recusado', 't-bad'], conflict: ['Não aplicado', 't-warn'], invalid: ['Não aceito', 't-bad'] };
+  var STATES = { pending: ['Aguardando aprovação', 't-warn'], sending: ['Enviando ao GLPI…', 't-warn'], done: ['Concluída', 't-ok'], undone: ['Desfeito', ''], undoing: ['Desfazendo…', 't-warn'], applied: ['Aplicado', 't-ok'], rejected: ['Recusado', 't-bad'], conflict: ['Não aplicado', 't-warn'], invalid: ['Não aceito', 't-bad'] };
   var PAGE = 60;
   var data = null, token = '', selected = {}, chip = '', shown = PAGE, target = [], mode2 = '', moveId = '', idle = null;
   var inScript = typeof google !== 'undefined' && google.script && google.script.run;
@@ -290,7 +289,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       if (!m || m.locked || data.pending[m.id]) { delete selected[id]; }
     });
     $('school').textContent = data.school;
-    $('who').replaceChildren(el('span', '', 'CIE ' + data.cie), el('span', '', data.name), el('span', '', 'Atualizado em ' + date(data.updated)));
+    $('who').replaceChildren(el('span', '', 'CIE ' + data.cie), data.name === data.school || data.name === 'Escola CIE' ? '' : el('span', '', data.name), el('span', '', 'Atualizado em ' + date(data.updated)));
     options();
     render();
   }
@@ -494,7 +493,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('loginForm').onsubmit = async function (e) {
     e.preventDefault();
     $('loginBtn').disabled = true; $('loginBtn').textContent = 'Entrando…'; say($('loginMsg'), '');
-    try { enter(await call({ action: 'login', name: $('fName').value, cie: $('fCie').value.replace(/\D/g, '').replace(/^0+/, ''), password: $('fPass').value })); }
+    try { enter(await call({ action: 'login', name: 'Escola CIE', cie: $('fCie').value.replace(/\D/g, '').replace(/^0+/, ''), password: $('fPass').value })); }
     catch (error) { say($('loginMsg'), error.message); }
     $('loginBtn').disabled = false; $('loginBtn').textContent = 'Entrar';
   };
@@ -708,7 +707,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   }
 
   // ---------------- acesso da URE
-  var A = null, aTab = 'P', aSel = {}, aApprove = true;
+  var A = null, aTab = 'P', aSel = {}, aApprove = true, aUndoing = null;
   STATES.arriving = ['Chegando no GLPI…', 't-warn']; STATES.approving = ['Aprovando…', 't-ok']; STATES.rejecting = ['Recusando…', 't-bad'];
   function aStore(v) { try { v ? sessionStorage.setItem('amsA', v) : sessionStorage.removeItem('amsA'); } catch (e) { /* pede login de novo */ } }
   function mode(adm) { $('loginForm').hidden = adm; $('admForm').hidden = !adm; say($('loginMsg'), ''); say($('admMsg'), ''); }
@@ -760,14 +759,27 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       if (r.person) { box.append(el('p', '', 'Responsável: ' + r.person)); }
       if (r.reason) { box.append(el('p', '', (r.move ? 'Problemas: ' : '') + r.reason)); }
       if (r.note) { box.append(el('p', 'msg info', r.note)); }
-      box.append(el('div', 'note', r.by + ' · ' + r.via + ' · ' + date(r.at)));
+      box.append(el('div', 'note', [r.by === r.school ? '' : r.by, r.via, date(r.at)].filter(Boolean).join(' · ')));
+      if (r.undo) {
+        var undo = el('button', 'btn ghost', 'Desfazer'); undo.type = 'button'; undo.style.marginTop = '10px';
+        undo.onclick = function () { aUndo(r); };
+        box.append(undo);
+      }
       return box;
     });
-    $('aList').replaceChildren.apply($('aList'), nodes.length ? nodes : [el('div', 'empty', aTab === 'P' ? 'Nenhuma transferência esperando.' : 'Nada decidido ainda.')]);
+    $('aList').replaceChildren.apply($('aList'), nodes.length ? nodes : [el('div', 'empty', aTab === 'P' ? 'Nenhuma transferência esperando.' : 'Nada no histórico ainda.')]);
     aBar();
   }
   function aBar() { var n = Object.keys(aSel).length; $('aAction').hidden = !n || aTab !== 'P'; $('aCount').textContent = n + (n === 1 ? ' pedido' : ' pedidos'); }
+  function aUndo(r) {
+    aUndoing = r; say($('aDlgMsg'), '');
+    $('aTitle').textContent = 'Desfazer: ' + (r.name || 'Máquina');
+    $('aSub').textContent = r.move ? (r.kind === 'tech' ? 'As máquinas que ainda estão na assistência voltam ao status de antes.' : 'A recusa é desfeita e a transferência volta a esperar aprovação.')
+      : 'A máquina volta de ' + r.status + ' para ' + r.from + '. Só dá certo se ninguém mudou o status depois.';
+    $('aNoteBox').hidden = true; $('aNote').required = false; $('aSend').textContent = 'Desfazer'; $('aDlg').showModal();
+  }
   function aAsk(approve) {
+    aUndoing = null; $('aNoteBox').hidden = false;
     var n = Object.keys(aSel).length;
     if (n > 50) { say($('aMsg'), 'Escolha até 50 pedidos por vez.'); window.scrollTo(0, 0); return; }
     aApprove = approve; say($('aDlgMsg'), ''); $('aNote').value = '';
@@ -794,9 +806,14 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('aForm').onsubmit = async function (e) {
     e.preventDefault(); $('aSend').disabled = $('aCancel').disabled = true; say($('aDlgMsg'), '');
     try {
+      if (aUndoing) {
+        var after = await call({ action: 'admin_undo', token: token, request: aUndoing.uuid });
+        $('aDlg').close(); aUpdate(after); say($('aMsg'), 'Pedido enviado ao GLPI. O resultado aparece aqui em cerca de um minuto.', 'ok'); window.scrollTo(0, 0);
+      } else {
       var answer = await call({ action: 'admin_decide', token: token, approve: aApprove, note: $('aNote').value, requests: Object.keys(aSel) });
       $('aDlg').close(); aSel = {}; aUpdate(answer);
       say($('aMsg'), answer.done + (answer.done === 1 ? ' decisão enviada' : ' decisões enviadas') + ' ao GLPI.' + (answer.skipped ? ' ' + answer.skipped + ' já tinha decisão.' : ''), 'ok'); window.scrollTo(0, 0);
+      }
     } catch (error) { if (error.expired) { aLeave(error.message); } else { say($('aDlgMsg'), error.message); } }
     $('aSend').disabled = $('aCancel').disabled = false;
   };

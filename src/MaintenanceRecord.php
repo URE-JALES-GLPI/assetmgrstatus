@@ -751,7 +751,7 @@ class MaintenanceRecord extends CommonDBTM
                 'record_type' => self::RECORD_STATUS_CHANGE,
                 'is_undone'   => 0,
             ],
-            'ORDER' => ['date_creation DESC'],
+            'ORDER' => ['date_creation DESC', 'id DESC'],
             'LIMIT' => 1,
         ]);
 
@@ -764,7 +764,11 @@ class MaintenanceRecord extends CommonDBTM
         return $row;
     }
 
-    public static function undoLastChange(string $itemtype, int $items_id): bool
+    /**
+     * $states_id: estado exato do GLPI antes da mudança. $author_id: quem desfez, quando vem da página das
+     * escolas; nesse caso o próprio registro do desfazer não conta como mudança, e dá para desfazer a anterior.
+     */
+    public static function undoLastChange(string $itemtype, int $items_id, int $states_id = 0, int $author_id = 0): bool
     {
         global $DB;
 
@@ -792,6 +796,8 @@ class MaintenanceRecord extends CommonDBTM
             if ($state_id) $DB->update('glpi_assets_assets', ['states_id' => $state_id], ['id' => $items_id]);
         }
 
+        if ($states_id > 0) $DB->update('glpi_assets_assets', ['states_id' => $states_id], ['id' => $items_id]);
+
         // Marca o registro de histórico como desfeito
         $DB->update('glpi_plugin_assetmgrstatus_histories', ['is_undone' => 1], ['id' => $history_row['id']]);
 
@@ -803,15 +809,15 @@ class MaintenanceRecord extends CommonDBTM
             'status_old'         => $history_row['status_new'],
             'status_new'         => $prev_status ?? self::STATUS_ESTOQUE,
             'record_type'        => self::RECORD_STATUS_CHANGE,
-            'reason'             => '↩️ Status revertido pelo usuário',
+            'reason'             => $author_id > 0 ? '↩️ Mudança da escola desfeita pela URE' : '↩️ Status revertido pelo usuário',
             'action_description' => null,
             'action_date'        => null,
             'components'         => $prev_components,
             'prev_reason'        => null,
             'prev_components'    => null,
-            'is_undone'          => 0,
+            'is_undone'          => $author_id > 0 ? 1 : 0,
             'photos'             => null,
-            'users_id'           => Session::getLoginUserID(),
+            'users_id'           => $author_id > 0 ? $author_id : (int) Session::getLoginUserID(),
             'date_creation'      => date('Y-m-d H:i:s'),
         ]);
 

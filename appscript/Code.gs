@@ -73,6 +73,8 @@ function public_(body) {
       return adminList_(adminSession_(body.token, body.auto === true));
     case 'admin_decide':
       return adminDecide_(adminSession_(body.token), body);
+    case 'admin_undo':
+      return adminUndo_(adminSession_(body.token), body);
     case 'list':
       return list_(session_(body.token, body.auto === true));
     case 'change':
@@ -94,7 +96,6 @@ function public_(body) {
 function login_(body) {
   var cie = String(body.cie || '').replace(/\D/g, '').slice(0, 10).replace(/^0+/, '');
   var password = String(body.password || '').trim().slice(0, 100);
-  var name = personName_(body.name);
   var id = lookup_(index_().cie, cie);
   if (id !== undefined) {
     attempt_(id, cie);
@@ -107,7 +108,7 @@ function login_(body) {
     throw new Error('CIE ou senha incorretos.');
   }
   attemptOk_(id);
-  return open_(entity, name, 'CIE ' + entity.cie);
+  return open_(entity, entity.name, 'CIE ' + entity.cie);
 }
 
 /** Conta a tentativa antes de conferir a senha: pedidos simultâneos não furam o limite. */
@@ -206,7 +207,7 @@ function open_(entity, name, via) {
   var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
   var session = { e: entity.id, v: entity.version, name: name, via: via, t: Date.now() };
   CacheService.getScriptCache().put(sessionKey_(token), JSON.stringify(session), IDLE_SECONDS);
-  withLock_(function () { event_(name + ' entrou com ' + (via.indexOf('CIE ') === 0 ? 'o ' : 'a conta ') + via + ' (' + entity.name + ')'); });
+  withLock_(function () { event_(name + ' entrou com ' + (via.indexOf('CIE ') === 0 ? 'o ' : 'a conta ') + via + (name === entity.name ? '' : ' (' + entity.name + ')')); });
   var data = list_({ entity: entity, name: name, via: via });
   data.token = token;
   return data;
@@ -569,7 +570,14 @@ function adminList_(admin) {
   var box = outbox_();
   var known = {};
   var requests = admin_().requests;
-  box.decisions.forEach(function (d) { sent[d.request] = d.approve; });
+  var undoing = {};
+  box.decisions.forEach(function (d) {
+    if (d.undo) {
+      undoing[d.request] = true;
+    } else {
+      sent[d.request] = d.approve;
+    }
+  });
   requests.forEach(function (r) { known[r.uuid] = true; });
   // Acabou de ser pedido: aparece já, mas só dá para decidir depois que o GLPI conferir.
   var arriving = box.moves.filter(function (m) { return m.kind === 'ure' && !known[m.uuid]; }).map(function (m) {
@@ -584,9 +592,30 @@ function adminList_(admin) {
       if (r.state === 'pending' && sent[r.uuid] !== undefined) {
         r.state = sent[r.uuid] ? 'approving' : 'rejecting';
       }
+      if (undoing[r.uuid]) {
+        r.state = 'undoing';
+        r.undo = false;
+      }
       return r;
     }))
   };
+}
+
+/** Pede para desfazer: o GLPI confere se nada mudou depois e aplica no nome de quem pediu. */
+function adminUndo_(admin, body) {
+  var uuid = String(body.request || '');
+  return withLock_(function () {
+    var box = outbox_();
+    var row = admin_().requests.filter(function (r) { return r.uuid === uuid && r.undo === true; })[0];
+    if (!row) {
+      throw new Error('Esta mudança não pode mais ser desfeita.');
+    }
+    if (!box.decisions.some(function (d) { return d.request === uuid; })) {
+      box.decisions.push({ uuid: Utilities.getUuid().replace(/-/g, ''), request: uuid, undo: true, approve: false, note: '', user: admin.id, version: admin.version });
+      write_('saida.json', box);
+    }
+    return adminList_(admin);
+  });
 }
 
 /** Só registra a decisão: quem confere a permissão e aplica é o GLPI. */
@@ -806,14 +835,6 @@ function withLock_(callback) {
 
 function clean_(value, max) {
   return String(value === undefined || value === null ? '' : value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
-}
-
-function personName_(value) {
-  var name = clean_(value, 120).replace(/\s+/g, ' ');
-  if (name.split(' ').length < 2) {
-    throw new Error('Informe seu nome e sobrenome.');
-  }
-  return name;
 }
 
 function secretOk_(secret) {

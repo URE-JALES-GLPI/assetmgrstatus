@@ -401,6 +401,14 @@ function plugin_assetmgrstatus_schema(): bool
                 ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation}");
         }
     }
+    // Para o Desfazer: estado do GLPI antes da mudança e, no retorno da assistência, de qual item ele veio
+    plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_requests', [
+        'states_id_before' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_requests` ADD COLUMN `states_id_before` INT {$sign} NOT NULL DEFAULT '0'",
+        'move_items_id'    => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_requests` ADD COLUMN `move_items_id` INT {$sign} NOT NULL DEFAULT '0'",
+    ]);
+    plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_move_items', [
+        'states_id_before' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_move_items` ADD COLUMN `states_id_before` INT {$sign} NOT NULL DEFAULT '0'",
+    ]);
     plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_moves', [
         'person'             => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `person` VARCHAR(255) NOT NULL DEFAULT ''",
         'document_type'      => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `document_type` VARCHAR(3) NOT NULL DEFAULT ''",
