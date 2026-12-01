@@ -86,7 +86,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
 
 <section id="panel" hidden>
   <div class="top"><div class="wrap">
-    <div class="bar"><div><h1 id="school"></h1><small id="who"></small></div><button class="btn ghost" id="exit">Sair</button></div>
+    <div class="bar"><div><h1 id="school"></h1><small id="who"></small></div><div style="display:flex;gap:8px;flex:none"><button class="btn ghost" id="pass">Senha</button><button class="btn ghost" id="exit">Sair</button></div></div>
     <div class="tabs" role="tablist"><button role="tab" id="tabM" aria-selected="true">Máquinas</button><button role="tab" id="tabR" aria-selected="false">Pedidos</button></div>
   </div></div>
   <main>
@@ -109,6 +109,15 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   <p class="msg" id="dlgMsg" role="alert" hidden></p>
   <p class="note">O pedido vai para a URE. O status só muda depois da aprovação.</p>
   <div class="two"><button type="button" class="btn ghost" id="cancel">Cancelar</button><button class="btn" id="send">Enviar pedido</button></div>
+</form></dialog>
+
+<dialog id="pdlg" aria-labelledby="pTitle"><form id="pForm">
+  <h2 id="pTitle">Trocar a senha da escola</h2><p class="note">Vale para todos que entram com o CIE. Quem estiver conectado em outro aparelho precisará entrar de novo.</p>
+  <label class="field" id="pCurBox"><span>Senha atual</span><input id="pCur" type="password" autocomplete="current-password" maxlength="100"></label>
+  <label class="field"><span>Senha nova (mínimo 8 caracteres)</span><input id="pNew" type="password" autocomplete="new-password" minlength="8" maxlength="100" required></label>
+  <label class="field"><span>Repita a senha nova</span><input id="pNew2" type="password" autocomplete="new-password" minlength="8" maxlength="100" required></label>
+  <p class="msg" id="pMsg" role="alert" hidden></p>
+  <div class="two"><button type="button" class="btn ghost" id="pCancel">Cancelar</button><button class="btn" id="pSend">Trocar senha</button></div>
 </form></dialog>
 
 <script>
@@ -153,6 +162,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   function leave(text) {
     token = ''; data = null; selected = {}; store(null); clearInterval(idle);
     if ($('dlg').open) { $('dlg').close(); }
+    if ($('pdlg').open) { $('pdlg').close(); }
     $('panel').hidden = true; $('enter').hidden = false; $('fPass').value = '';
     say($('loginMsg'), text, 'info');
   }
@@ -167,7 +177,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   }
 
   async function refresh() {
-    if (document.hidden || $('dlg').open || !token) { return; }
+    if (document.hidden || $('dlg').open || $('pdlg').open || !token) { return; }
     try { update(await call({ action: 'list', token: token, auto: true })); } catch (e) { if (e.expired) { leave(e.message); } }
   }
 
@@ -296,6 +306,23 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       if (error.expired) { leave(error.message); } else { say($('dlgMsg'), error.message); }
     }
     $('send').disabled = $('cancel').disabled = false; $('send').textContent = 'Enviar pedido';
+  };
+  $('pass').onclick = function () {
+    $('pForm').reset(); say($('pMsg'), ''); $('pCurBox').hidden = data.google; $('pCur').required = !data.google; $('pdlg').showModal();
+  };
+  $('pCancel').onclick = function () { $('pdlg').close(); };
+  $('pdlg').oncancel = function (e) { if ($('pSend').disabled) { e.preventDefault(); } };
+  $('pForm').onsubmit = async function (e) {
+    e.preventDefault();
+    if ($('pNew').value.trim() !== $('pNew2').value.trim()) { say($('pMsg'), 'As duas senhas novas são diferentes.'); return; }
+    $('pSend').disabled = $('pCancel').disabled = true; say($('pMsg'), '');
+    try {
+      var answer = await call({ action: 'password', token: token, current: $('pCur').value, password: $('pNew').value });
+      $('pForm').reset(); $('pdlg').close(); enter(answer); say($('msg'), 'Senha trocada.', 'ok');
+    } catch (error) {
+      if (error.expired) { leave(error.message); } else { say($('pMsg'), error.message); }
+    }
+    $('pSend').disabled = $('pCancel').disabled = false;
   };
   $('dlg').oncancel = function (e) { if ($('send').disabled) { e.preventDefault(); } };
   $('cancel').onclick = function () { $('dlg').close(); };

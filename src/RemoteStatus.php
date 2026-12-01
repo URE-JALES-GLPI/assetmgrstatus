@@ -251,8 +251,8 @@ class RemoteStatus extends CommonGLPI
         $values = ['cie' => $cie, 'emails' => implode("\n", $list), 'is_active' => $active ? 1 : 0, 'date_mod' => date('Y-m-d H:i:s')];
         if ($password !== null) {
             $password = $password === '' ? self::newPassword() : $password;
-            if (mb_strlen($password) < 10 || mb_strlen($password) > 100) {
-                throw new RuntimeException('A senha precisa ter de 10 a 100 caracteres.');
+            if (mb_strlen($password) < 8 || mb_strlen($password) > 100) {
+                throw new RuntimeException('A senha precisa ter de 8 a 100 caracteres.');
             }
             $values['salt'] = bin2hex(random_bytes(16));
             $values['hash'] = self::hash($password, $values['salt']);
@@ -269,6 +269,30 @@ class RemoteStatus extends CommonGLPI
         }
         self::log('login', $name . ': ' . ($password !== null ? 'senha definida' : 'login alterado') . ($active ? '' : ' (desativado)'));
         return $password;
+    }
+
+    /** Mesma senha para todas as escolas que já têm login. CIE, e-mails e ativo continuam iguais. */
+    public static function setPasswordForAll(string $password): int
+    {
+        global $DB;
+        if (mb_strlen($password) < 8 || mb_strlen($password) > 100) {
+            throw new RuntimeException('A senha precisa ter de 8 a 100 caracteres.');
+        }
+        $count = 0;
+        $DB->beginTransaction();
+        try {
+            foreach (self::logins() as $entityId => $login) {
+                if ((int) $login['id'] > 0) {
+                    self::saveLogin($entityId, (string) $login['cie'], (string) $login['emails'], (int) $login['is_active'] === 1, $password);
+                    $count++;
+                }
+            }
+            $DB->commit();
+        } catch (Throwable $e) {
+            $DB->rollBack();
+            throw $e;
+        }
+        return $count;
     }
 
     public static function hash(string $password, string $salt): string
@@ -450,6 +474,37 @@ class RemoteStatus extends CommonGLPI
         return true;
     }
 
+    /** Senha trocada pela própria escola. Se a URE mudou o login no meio do caminho, vale a da URE. */
+    private static function ingestPassword(array $change): void
+    {
+        global $DB;
+        foreach (['uuid' => 32, 'salt' => 32, 'hash' => 64, 'version' => 16] as $key => $size) {
+            if (!is_string($change[$key] ?? null) || !preg_match('/^[a-f0-9]{' . $size . '}$/D', $change[$key])) {
+                return;
+            }
+        }
+        $entityId = (int) ($change['entity'] ?? -1);
+        $login    = self::logins()[$entityId] ?? null;
+        if (self::exists(self::LOGS, $change['uuid']) || $login === null || (int) $login['id'] === 0) {
+            return;
+        }
+        $who = ' (' . self::text($change['by'] ?? '', 120) . ' · ' . self::text($change['via'] ?? '', 120) . ')';
+        if ((int) $login['is_active'] !== 1 || !is_string($change['from'] ?? null) || (string) $login['version'] !== $change['from']) {
+            self::log('login', $login['entity_name'] . ': troca de senha da escola descartada, o login mudou no GLPI' . $who, $change['uuid']);
+            return;
+        }
+        $DB->beginTransaction();
+        try {
+            $DB->update(self::LOGINS, ['salt' => $change['salt'], 'hash' => $change['hash'], 'version' => $change['version'],
+                'date_mod' => date('Y-m-d H:i:s')], ['entities_id' => $entityId, 'version' => $change['from']]);
+            self::log('login', $login['entity_name'] . ': a escola trocou a própria senha' . $who, $change['uuid']);
+            $DB->commit();
+        } catch (Throwable $e) {
+            $DB->rollBack();
+            throw $e;
+        }
+    }
+
     /** Aprova e aplica pelas regras do plugin, ou recusa. Devolve o estado final do pedido. */
     public static function decide(int $id, bool $approve, string $note = ''): string
     {
@@ -621,6 +676,12 @@ class RemoteStatus extends CommonGLPI
                 'statuses' => array_keys(self::STATUS_MAP), 'client_id' => (string) (self::settings()['client_id'] ?? ''),
             ]]);
             $ack = [];
+            foreach ((array) ($pull['passwords'] ?? []) as $change) {
+                if (is_array($change)) {
+                    self::ingestPassword($change);
+                    $ack[] = (string) ($change['uuid'] ?? '');
+                }
+            }
             foreach ((array) ($pull['changes'] ?? []) as $change) {
                 if (is_array($change)) {
                     $result['received'] += self::ingest($change) ? 1 : 0;

@@ -155,8 +155,15 @@ namespace Test {
     $ok($DB->t[R::LOGINS][0]['version'] !== $v, 'senha nova derruba sessões');
     R::saveLogin(2, '27066', '', true, '');
 
+    $before = $DB->t[R::LOGINS];
+    $ok($fails(fn () => R::setPasswordForAll('curta')) !== '' && $DB->t[R::LOGINS] === $before, 'senha única curta não muda ninguém');
+    $ok(R::setPasswordForAll('senha.123') === 2 && count($DB->t[R::LOGINS]) === 2, 'senha única só em quem já tem login');
+    $l = $DB->t[R::LOGINS];
+    $ok($l[0]['hash'] === R::hash('senha.123', $l[0]['salt']) && $l[1]['hash'] === R::hash('senha.123', $l[1]['salt']) && $l[0]['salt'] !== $l[1]['salt'], 'senha única com sal diferente por escola');
+    $ok($l[0]['cie'] === '27054' && $l[0]['emails'] === 'um@educacao.sp.gov.br' && $l[0]['version'] !== $before[0]['version'], 'senha única mantém CIE e e-mails e derruba sessões');
+
     // Apps Script de mentira
-    $box = ['changes' => [], 'events' => []];
+    $box = ['changes' => [], 'events' => [], 'passwords' => []];
     $pushed = [];
     $fail = null;
     $calls = [];
@@ -172,7 +179,7 @@ namespace Test {
             $pushed[$b['entity']['id']] = $b['entity'];
         }
         if ($b['action'] === 'ack') {
-            foreach (['changes', 'events'] as $k) {
+            foreach (['changes', 'events', 'passwords'] as $k) {
                 $box[$k] = array_values(array_filter($box[$k], fn ($c) => !in_array($c['uuid'], $b['uuids'], true)));
             }
         }
@@ -281,6 +288,24 @@ namespace Test {
     R::ingest($c);
     $DB->update('glpi_assets_assets', ['entities_id' => 1], ['id' => 21]);
     $ok(R::decide($get($c['uuid'])['id'], true) === 'invalid', 'máquina trocou de escola antes de aprovar: não aplica');
+    $login = static fn (): array => $DB->t[R::LOGINS][0];
+    $pw = static fn (string $from): array => ['uuid' => bin2hex(random_bytes(16)), 'entity' => 1, 'from' => $from, 'version' => bin2hex(random_bytes(8)),
+        'salt' => bin2hex(random_bytes(16)), 'hash' => bin2hex(random_bytes(32)), 'by' => 'Ana Souza', 'via' => 'CIE 27054'];
+    $p1 = $pw($login()['version']);
+    $p2 = $pw($p1['version']);
+    $box['passwords'] = [$p1, $p2];
+    R::sync();
+    $ok($login()['hash'] === $p2['hash'] && $login()['version'] === $p2['version'] && $box['passwords'] === [] && $pushed[1]['hash'] === $p2['hash'], 'troca de senha da escola chega ao GLPI, em sequência');
+    $same = $login();
+    $box['passwords'] = [$p1];
+    R::sync();
+    $ok($login() === $same || $login()['hash'] === $same['hash'], 'troca de senha repetida não volta a senha antiga');
+    $box['passwords'] = [$pw('outra-versao')];
+    R::sync();
+    $ok($login()['hash'] === $same['hash'], 'senha mudada pela URE no meio do caminho vence');
+    $box['passwords'] = [['hash' => 'x'] + $pw($same['version']), ['salt' => ['a']] + $pw($same['version'])];
+    R::sync();
+    $ok($login()['hash'] === $same['hash'], 'troca de senha malformada ignorada');
     R::saveLogin(2, '27066', '', false);
     R::sync(true);
     $ok($pushed[2] === ['id' => 2, 'active' => false], 'login desativado: nada da escola vai para o Google');

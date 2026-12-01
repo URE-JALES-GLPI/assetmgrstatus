@@ -68,16 +68,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         } elseif ($action === 'login') {
             $tab      = 'logins';
             $entity   = (int) ($_POST['entities_id'] ?? -1);
-            $mode     = (string) ($_POST['password_mode'] ?? 'keep');
-            $password = $mode === 'new' ? '' : ($mode === 'type' ? (string) ($_POST['password'] ?? '') : null);
-            if ($mode === 'type' && $password === '') {
-                throw new RuntimeException('Digite a senha ou escolha gerar uma nova.');
-            }
+            $mode     = isset($_POST['generate']) ? 'new' : (trim((string) ($_POST['password'] ?? '')) !== '' ? 'type' : 'keep');
+            $password = $mode === 'new' ? '' : ($mode === 'type' ? trim((string) $_POST['password']) : null);
             $result = RemoteStatus::saveLogin($entity, (string) ($_POST['cie'] ?? ''), (string) ($_POST['emails'] ?? ''), !empty($_POST['is_active']), $password);
             if ($result !== null && $mode === 'new') {
                 $passwords[$entity] = $result;
             }
             $flash('Login salvo. A página recebe na próxima sincronização.');
+        } elseif ($action === 'password_all') {
+            $tab      = 'logins';
+            $password = trim((string) ($_POST['password'] ?? ''));
+            if ($password !== trim((string) ($_POST['password2'] ?? ''))) {
+                throw new RuntimeException('As duas senhas digitadas são diferentes.');
+            }
+            $flash(RemoteStatus::setPasswordForAll($password) . ' login(s) com a senha nova. Clique em Sincronizar agora para valer já na página.');
         } elseif ($action === 'create_all') {
             $tab = 'logins';
             foreach (RemoteStatus::logins() as $entity => $login) {
@@ -256,6 +260,12 @@ $form     = static function (string $action, string $class = '', string $extra =
             <?= $form('create_all', '', 'onsubmit="return confirm(\'Criar login e senha para todas as escolas que ainda não têm?\')"') ?><button class="btn btn-primary"><i class="ti ti-wand"></i>&nbsp;Criar os logins que faltam</button></form>
             <?= $form('import_emails') ?><button class="btn btn-outline-secondary"><i class="ti ti-download"></i>&nbsp;Trazer e-mails do Tralla</button></form>
         </div>
+        <?= $form('password_all', 'amr-bar', 'onsubmit="return confirm(\'Trocar a senha de TODAS as escolas que já têm login?\')"') ?>
+            <b>Mesma senha para todas</b>
+            <input class="form-control" style="max-width:240px" type="password" name="password" minlength="8" maxlength="100" required autocomplete="new-password" placeholder="Senha" aria-label="Senha para todas">
+            <input class="form-control" style="max-width:240px" type="password" name="password2" minlength="8" maxlength="100" required autocomplete="new-password" placeholder="Repita a senha" aria-label="Repita a senha">
+            <button class="btn btn-outline-primary"><i class="ti ti-key"></i>&nbsp;Aplicar em todos os logins</button>
+        </form>
         <?php foreach ($logins as $entity => $login):
             $cie = (string) $login['cie'] !== '' ? (string) $login['cie'] : RemoteStatus::suggestCie((string) $login['entity_name']); ?>
         <?= $form('login', 'amr-login') ?>
@@ -265,10 +275,9 @@ $form     = static function (string $action, string $class = '', string $extra =
                 <label><input type="checkbox" name="is_active" value="1" <?= (int) $login['id'] === 0 || (int) $login['is_active'] === 1 ? 'checked' : '' ?>> Ativo</label></div>
             <input class="form-control" name="cie" value="<?= $h($cie) ?>" placeholder="CIE" inputmode="numeric" aria-label="CIE">
             <textarea class="form-control" name="emails" rows="2" placeholder="E-mails Google, um por linha" aria-label="E-mails Google"><?= $h($login['emails']) ?></textarea>
-            <div><select class="form-select" name="password_mode" aria-label="Senha" onchange="this.nextElementSibling.hidden=this.value!=='type'">
-                <option value="keep"><?= $login['hash'] !== '' ? 'Manter senha' : 'Sem senha' ?></option><option value="new">Gerar senha nova</option><option value="type">Digitar senha</option>
-            </select><input class="form-control mt-1" type="password" name="password" minlength="10" maxlength="100" autocomplete="new-password" placeholder="Mínimo 10 caracteres" hidden></div>
-            <button class="btn btn-outline-primary">Salvar</button>
+            <input class="form-control" type="password" name="password" minlength="8" maxlength="100" autocomplete="new-password" placeholder="Nova senha (vazio mantém)" aria-label="Nova senha">
+            <div style="display:flex;gap:6px"><button class="btn btn-outline-primary">Salvar</button>
+                <button class="btn btn-outline-secondary" name="generate" value="1" title="Gerar uma senha nova e mostrar uma vez"><i class="ti ti-wand"></i>&nbsp;Gerar</button></div>
         </form>
         <?php endforeach; ?>
     </div>

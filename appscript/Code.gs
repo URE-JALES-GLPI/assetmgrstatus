@@ -71,6 +71,8 @@ function public_(body) {
       return list_(session_(body.token, body.auto === true));
     case 'change':
       return change_(session_(body.token), body);
+    case 'password':
+      return password_(session_(body.token), body);
     case 'logout':
       CacheService.getScriptCache().remove(sessionKey_(body.token));
       return { ok: true };
@@ -84,31 +86,8 @@ function login_(body) {
   var password = String(body.password || '').trim().slice(0, 100);
   var name = personName_(body.name);
   var id = lookup_(index_().cie, cie);
-  var props = PropertiesService.getScriptProperties();
-  var key = 'fail_' + id;
-  var fail = null;
   if (id !== undefined) {
-    // A tentativa é contada antes de conferir a senha: pedidos simultâneos não furam o limite.
-    fail = withLock_(function () {
-      var now = Date.now();
-      var state = JSON.parse(props.getProperty(key) || '{"n":0,"t":0}');
-      if (now - state.t > LOCK_MINUTES * 60000) {
-        state = { n: 0, t: now };
-      }
-      if (state.n >= MAX_FAILS) {
-        return { blocked: true };
-      }
-      state.n++;
-      state.t = now;
-      props.setProperty(key, JSON.stringify(state));
-      if (state.n === MAX_FAILS) {
-        event_('CIE ' + cie + ': ' + MAX_FAILS + ' tentativas de entrar seguidas');
-      }
-      return state;
-    });
-    if (fail.blocked) {
-      throw new Error('Muitas tentativas. Espere ' + LOCK_MINUTES + ' minutos e tente de novo.');
-    }
+    attempt_(id, cie);
   }
   var entity = id !== undefined ? entity_(id) : null;
   var usable = !!(entity && entity.hash && entity.salt);
@@ -117,8 +96,78 @@ function login_(body) {
   if (!usable || !same_(hash, entity.hash)) {
     throw new Error('CIE ou senha incorretos.');
   }
-  props.deleteProperty(key);
+  attemptOk_(id);
   return open_(entity, name, 'CIE ' + entity.cie);
+}
+
+/** Conta a tentativa antes de conferir a senha: pedidos simultâneos não furam o limite. */
+function attempt_(id, cie) {
+  withLock_(function () {
+    var props = PropertiesService.getScriptProperties();
+    var now = Date.now();
+    var state = JSON.parse(props.getProperty('fail_' + id) || '{"n":0,"t":0}');
+    if (now - state.t > LOCK_MINUTES * 60000) {
+      state = { n: 0, t: now };
+    }
+    if (state.n >= MAX_FAILS) {
+      throw new Error('Muitas tentativas. Espere ' + LOCK_MINUTES + ' minutos e tente de novo.');
+    }
+    state.n++;
+    state.t = now;
+    props.setProperty('fail_' + id, JSON.stringify(state));
+    if (state.n === MAX_FAILS) {
+      event_('CIE ' + cie + ': ' + MAX_FAILS + ' tentativas de senha seguidas');
+    }
+  });
+}
+
+function attemptOk_(id) {
+  PropertiesService.getScriptProperties().deleteProperty('fail_' + id);
+}
+
+/**
+ * A escola troca a própria senha. Vale na hora aqui e vai para o GLPI no próximo pull, já como hash.
+ * Quem entrou com Google já provou quem é; quem entrou com CIE precisa da senha atual.
+ */
+function password_(session, body) {
+  var entity = session.entity;
+  var fresh = String(body.password || '').trim();
+  if (fresh.length < 8 || fresh.length > 100) {
+    throw new Error('A senha nova precisa ter de 8 a 100 caracteres.');
+  }
+  if (session.via.indexOf('Google ') !== 0) {
+    attempt_(entity.id, entity.cie);
+    if (!entity.hash || !same_(pbkdf2_(String(body.current || '').trim().slice(0, 100), entity.salt, entity.iterations), entity.hash)) {
+      throw new Error('A senha atual está incorreta.');
+    }
+    attemptOk_(entity.id);
+  }
+  if (entity.hash && same_(pbkdf2_(fresh, entity.salt, entity.iterations), entity.hash)) {
+    throw new Error('A senha nova é igual à atual.');
+  }
+  var salt = Utilities.getUuid().replace(/-/g, '');
+  var hash = pbkdf2_(fresh, salt, entity.iterations);
+  withLock_(function () {
+    var now = entity_(entity.id);
+    if (!now || now.version !== entity.version) {
+      throw new Error('O login da escola acabou de mudar. Entre de novo.');
+    }
+    var change = {
+      uuid: Utilities.getUuid().replace(/-/g, ''), entity: now.id, from: now.version,
+      version: Utilities.getUuid().replace(/-/g, '').slice(0, 16), salt: salt, hash: hash, by: session.name, via: session.via
+    };
+    // Primeiro a fila: se algo cair no meio, o GLPI nunca fica sem saber da troca.
+    var box = outbox_();
+    box.passwords.push(change);
+    write_('saida.json', box);
+    now.salt = salt;
+    now.hash = hash;
+    now.version = change.version;
+    write_('escola_' + now.id + '.json', now);
+  });
+  // As outras sessões da escola caem; esta continua com um token novo.
+  CacheService.getScriptCache().remove(sessionKey_(body.token));
+  return open_(entity_(entity.id), session.name, session.via);
 }
 
 function google_(body) {
@@ -186,7 +235,7 @@ function list_(session) {
     });
   return {
     ok: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
-    statuses: settings_().statuses || [], machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
+    google: session.via.indexOf('Google ') === 0, statuses: settings_().statuses || [], machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
   };
 }
 
@@ -289,7 +338,7 @@ function pull_(settings) {
     props.setProperty('SETTINGS', value);
   }
   var box = outbox_();
-  return { ok: true, changes: box.changes.slice(0, 100), events: box.events.slice(0, 100), empty: !Object.keys(index_().cie).length };
+  return { ok: true, changes: box.changes.slice(0, 100), events: box.events.slice(0, 100), passwords: box.passwords, empty: !Object.keys(index_().cie).length };
 }
 
 function push_(entity) {
@@ -306,6 +355,14 @@ function push_(entity) {
     });
   });
   if (entity.active) {
+    // Troca de senha que o GLPI ainda não buscou: continua valendo, a não ser que a URE tenha mudado o login.
+    outbox_().passwords.forEach(function (p) {
+      if (p.entity === id && p.from === entity.version) {
+        entity.salt = p.salt;
+        entity.hash = p.hash;
+        entity.version = p.version;
+      }
+    });
     entity.updated = new Date().toISOString();
     write_('escola_' + id + '.json', entity);
     index.cie[String(entity.cie)] = id;
@@ -322,7 +379,7 @@ function ack_(uuids) {
   (Array.isArray(uuids) ? uuids : []).forEach(function (uuid) { done[uuid] = true; });
   var box = outbox_();
   var keep = function (row) { return !done[row.uuid]; };
-  write_('saida.json', { changes: box.changes.filter(keep), events: box.events.filter(keep) });
+  write_('saida.json', { changes: box.changes.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep) });
   return { ok: true };
 }
 
@@ -346,7 +403,8 @@ function entity_(id) {
 }
 
 function outbox_() {
-  return read_('saida.json') || { changes: [], events: [] };
+  var box = read_('saida.json') || {};
+  return { changes: box.changes || [], events: box.events || [], passwords: box.passwords || [] };
 }
 
 /** Para o log do GLPI. Chamar sempre dentro de withLock_. */

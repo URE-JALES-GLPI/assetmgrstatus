@@ -106,6 +106,31 @@ ok(!g({ aud: 'outro' }).ok && !g({ iss: 'mal.com' }).ok && !g({ email_verified: 
 ok(/não está liberado/.test(g({ email: 'x@gmail.com' }).error) && !g({ email: 'constructor' }).ok, 'Google: e-mail de fora');
 ok(g({}).school === 'EE 1', 'Google: e-mail cadastrado entra na escola certa');
 
+const pw = (token, current, password) => raw({ action: 'password', token, current, password });
+c = login('27066', 'senha-da-dois'); let other = login('27066', 'senha-da-dois');
+ok(/atual/.test(pw(c.token, 'errada', 'nova-senha-1').error) && /8 a 100/.test(pw(c.token, 'senha-da-dois', 'curta').error) && /igual/.test(pw(c.token, 'senha-da-dois', 'senha-da-dois').error), 'troca de senha: atual errada, curta e igual barradas');
+ok(pw('x', 'a', 'nova-senha-1').expired, 'troca de senha exige sessão');
+let t1 = pw(c.token, 'senha-da-dois', 'nova-senha-1');
+ok(t1.ok && raw({ action: 'list', token: t1.token }).ok && raw({ action: 'list', token: c.token }).expired && raw({ action: 'list', token: other.token }).expired, 'trocar a senha mantém quem trocou e derruba os outros');
+ok(login('27066', 'nova-senha-1').ok && !login('27066', 'senha-da-dois').ok, 'senha nova vale na hora');
+let pws = glpi('pull', { settings }).passwords;
+ok(pws.length === 1 && pws[0].from === 'v1' && !JSON.stringify(files).includes('nova-senha-1'), 'troca vai para o GLPI só como hash');
+glpi('push', { entity: school(2, '27066', 'senha-da-dois') });
+ok(login('27066', 'nova-senha-1').ok, 'envio atrasado do GLPI não desfaz a troca');
+t1 = pw(login('27066', 'nova-senha-1').token, 'nova-senha-1', 'nova-senha-2');
+glpi('push', { entity: school(2, '27066', 'x', { salt: pws[0].salt, hash: pws[0].hash, version: pws[0].version, iterations: 100 }) });
+glpi('ack', { uuids: [pws[0].uuid] });
+ok(login('27066', 'nova-senha-2').ok && glpi('pull', { settings }).passwords.length === 1, 'segunda troca no meio da sincronização não se perde');
+glpi('push', { entity: school(2, '27066', 'senha-da-dois', { version: 'admin' }) });
+ok(login('27066', 'senha-da-dois').ok && !login('27066', 'nova-senha-2').ok, 'senha definida pela URE vence a da escola');
+now += 16 * 60000;
+c = login('27066', 'senha-da-dois');
+for (let i = 0; i < 5; i++) pw(c.token, 'chute' + i, 'nova-senha-9');
+ok(/Muitas tentativas/.test(pw(c.token, 'senha-da-dois', 'nova-senha-9').error), 'troca de senha também tem limite de tentativas');
+now += 16 * 60000;
+const gs = g({});
+ok(gs.google && pw(gs.token, '', 'senha-por-google').ok && login('27054', 'senha-por-google').ok, 'quem entrou com Google define a senha sem a atual');
+
 c = login('27066', 'senha-da-dois');
 glpi('push', { entity: { id: 2, active: false } });
 ok(raw({ action: 'list', token: c.token }).expired && !login('27066', 'senha-da-dois').ok, 'desativar a escola derruba e impede entrar');

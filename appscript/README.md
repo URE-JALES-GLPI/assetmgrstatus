@@ -41,6 +41,8 @@ no GitHub Pages não tem esse problema e é a única em que o botão do Google f
 
 ## Segurança
 
+- A escola troca a própria senha no botão **Senha**; a URE troca a de uma ou de todas em **Logins**. Se
+  as duas mudarem ao mesmo tempo, vale a da URE.
 - Senha só como PBKDF2 com sal; 5 tentativas e o CIE espera 15 minutos.
 - Sessão cai com 30 minutos parada, com 8 horas, ou quando o login da escola muda no GLPI.
 - O GLPI confere tudo de novo ao receber e ao aprovar: escola, tipo, status, transferência e se a
