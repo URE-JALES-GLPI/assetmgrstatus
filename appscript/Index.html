@@ -44,6 +44,16 @@ main{padding:16px 16px 120px;max-width:1080px;margin:0 auto}
 .chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:99px;padding:7px 14px;font-size:14px;font-weight:600}
 .chip[aria-pressed=true]{background:var(--pri);border-color:var(--pri);color:var(--on)}
 .list{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(310px,1fr))}
+.filters.three{grid-template-columns:1fr auto auto}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card)}
+.seg button{flex:1;border:0;background:none;min-height:44px;padding:6px 16px;font-weight:600;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--pri);color:var(--on)}.seg button:focus-visible{outline-offset:-3px}
+.list.rows{grid-template-columns:1fr;gap:0;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.list.rows .card{border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;padding:8px 14px;grid-template-columns:auto minmax(0,1fr) 340px;align-items:center}
+.list.rows .card:last-child{border-bottom:0}.list.rows .card.sel{background:var(--soft)}
+.list.rows .info{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.8fr) minmax(0,1.3fr);gap:0 14px;align-items:center}
+.list.rows .foot{grid-column:auto;margin:0}.list.rows .foot .note{text-align:right}
+@media(max-width:860px){.list.rows .card{grid-template-columns:auto minmax(0,1fr) auto}.list.rows .info{display:block}.list.rows .foot{flex-direction:column;align-items:flex-end;gap:6px}.list.rows .foot .btn{min-height:40px;padding:4px 10px;font-size:14px}.list.rows .foot .note{max-width:110px}}
 @media(max-width:360px){.list{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:start;box-shadow:var(--shadow)}
 .card.sel{border-color:var(--pri);box-shadow:0 0 0 1px var(--pri)}
@@ -66,7 +76,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
 .opts label{border:1px solid var(--line);border-radius:10px;padding:11px 12px;display:flex;gap:9px;align-items:center;min-height:48px;font-weight:600;font-size:15px;line-height:1.2}
 .opts input{accent-color:var(--pri);width:18px;height:18px;margin:0;flex:none}.opts label:has(:checked){border-color:var(--pri);background:var(--soft)}
 .two{display:grid;grid-template-columns:auto 1fr;gap:10px}.two .ghost{min-height:48px}
-@media(max-width:600px){dialog{margin:auto auto 0;width:100vw;max-width:100vw;border-radius:18px 18px 0 0}.filters{grid-template-columns:1fr}}
+@media(max-width:600px){dialog{margin:auto auto 0;width:100vw;max-width:100vw;border-radius:18px 18px 0 0}.filters,.filters.three{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -120,7 +130,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   <main>
     <p class="msg" id="msg" role="status" hidden></p>
     <div id="viewM">
-      <div class="filters"><input id="search" type="search" placeholder="Nome, nº de série ou controle" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select></div>
+      <div class="filters three"><input id="search" type="search" placeholder="Nome, nº de série ou controle" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
       <div class="chips" id="chips"></div>
       <div class="list" id="list"></div>
       <button class="btn ghost more" id="more" hidden>Mostrar mais</button>
@@ -255,7 +265,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   }
 
   function card(m) {
-    var c = el('label', 'card' + (selected[m.id] ? ' sel' : '')), box = el('input'), info = el('div'), foot = el('div', 'foot');
+    var c = el('label', 'card' + (selected[m.id] ? ' sel' : '')), box = el('input'), info = el('div', 'info'), foot = el('div', 'foot');
     var wait = data.pending[m.id];
     box.type = 'checkbox'; box.checked = !!selected[m.id]; box.disabled = !!(m.locked || wait);
     box.setAttribute('aria-label', 'Selecionar ' + m.name);
@@ -360,6 +370,15 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('search').oninput = $('type').onchange = function () { shown = PAGE; render(); };
   $('tabM').onclick = function () { tab('M'); };
   $('tabR').onclick = function () { tab('R'); };
+  // A escolha fica guardada neste aparelho.
+  function view(rows) {
+    $('list').classList.toggle('rows', rows);
+    $('vGrid').setAttribute('aria-pressed', !rows); $('vRows').setAttribute('aria-pressed', rows);
+    try { localStorage.setItem('amsView', rows ? 'rows' : 'grid'); } catch (e) { /* vale só agora */ }
+  }
+  $('vGrid').onclick = function () { view(false); };
+  $('vRows').onclick = function () { view(true); };
+  try { view(localStorage.getItem('amsView') === 'rows'); } catch (e) { view(false); }
   $('exit').onclick = function () { var t = token; leave(''); call({ action: 'logout', token: t }).catch(function () {}); };
   document.addEventListener('visibilitychange', refresh);
 
