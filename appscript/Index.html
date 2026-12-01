@@ -38,12 +38,12 @@ button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
 #gbtn{display:flex;justify-content:center;min-height:44px}
 /* painel */
 .top{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line)}
-.wrap{max-width:1080px;margin:0 auto;padding:0 16px}
+.wrap{max-width:1360px;margin:0 auto;padding:0 16px}
 .bar{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:12px 0}
 .bar h1{font-size:18px;line-height:1.2;margin:0}.bar small{color:var(--muted);font-size:13px}
 .tabs{display:flex;gap:4px}.tabs button{background:none;border:0;border-bottom:3px solid transparent;padding:8px 12px;font-weight:600;color:var(--muted)}
 .tabs button[aria-selected=true]{color:var(--text);border-color:var(--pri)}
-main{padding:16px 16px 120px;max-width:1080px;margin:0 auto}
+main{padding:16px 16px 120px;max-width:1360px;margin:0 auto}
 .filters{display:grid;grid-template-columns:1fr auto;gap:10px;margin-bottom:12px}
 .filters input,.filters select{background:var(--card);border:1px solid var(--line);border-radius:10px;min-height:46px;padding:8px 14px;width:100%;min-width:0}
 .chips{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 12px;scrollbar-width:none}
@@ -58,10 +58,10 @@ main{padding:16px 16px 120px;max-width:1080px;margin:0 auto}
 .seg button{flex:1;border:0;background:none;min-height:44px;padding:6px 16px;font-weight:600;color:var(--muted)}
 .seg button[aria-pressed=true]{background:var(--pri);color:var(--on)}.seg button:focus-visible{outline-offset:-3px}
 .list.rows{grid-template-columns:1fr;gap:0;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
-.list.rows .card{border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;padding:8px 14px;grid-template-columns:auto minmax(0,1fr) 340px;align-items:center}
+.list.rows .card{border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;padding:8px 14px;grid-template-columns:auto minmax(0,1fr) 190px;align-items:center}
 .list.rows .card:last-child{border-bottom:0}.list.rows .card.sel{background:var(--soft)}
-.list.rows .info{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.8fr) minmax(0,1.3fr);gap:0 14px;align-items:center}
-.list.rows .foot{grid-column:auto;margin:0}.list.rows .foot .note{text-align:right}
+.list.rows .info{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.1fr) minmax(0,1fr);gap:0 18px;align-items:center}
+.list.rows .foot{grid-column:auto;margin:0;flex-direction:column;align-items:flex-end;justify-content:center;gap:3px}.list.rows .foot .note{text-align:right}
 @media(max-width:860px){.list.rows .card{grid-template-columns:auto minmax(0,1fr) auto}.list.rows .info{display:block}.list.rows .foot{flex-direction:column;align-items:flex-end;gap:6px}.list.rows .foot .btn{min-height:40px;padding:4px 10px;font-size:14px}.list.rows .foot .note{max-width:110px}}
 @media(max-width:360px){.list{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:start;box-shadow:var(--shadow)}
@@ -295,8 +295,10 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       if (box.checked) { selected[m.id] = true; } else { delete selected[m.id]; }
       c.classList.toggle('sel', box.checked); bar();
     };
-    info.append(el('b', '', m.name || 'Sem nome'), el('div', 'sub', [category(m), m.maker].filter(Boolean).join(' · ')));
-    info.append(el('div', 'sub', [m.serial && 'Série ' + m.serial, m.control && 'Controle ' + m.control].filter(Boolean).join(' · ') || 'Sem número de série'));
+    // O nome cadastrado costuma terminar com a série, que já aparece ao lado.
+    var tail = ' #' + m.serial, name = m.serial && m.name.length > tail.length && m.name.slice(-tail.length) === tail ? m.name.slice(0, -tail.length) : m.name;
+    info.append(el('b', '', name || 'Sem nome'), el('div', 'sub', [category(m), m.maker].filter(Boolean).join(' · ')));
+    info.append(el('div', 'sub', [m.serial && 'Série ' + m.serial, m.control && m.control !== m.serial && 'Controle ' + m.control].filter(Boolean).join(' · ') || 'Sem número de série'));
     foot.append(el('span', 'pill ' + (TONES[m.status] || ''), m.status));
     if (wait) { foot.append(el('span', 'note', wait.state === 'sending' ? 'Enviando ao GLPI…' : wait.move ? 'Aguardando a URE aprovar' : 'Pedido: ' + wait.status)); }
     else if (m.locked) { foot.append(el('span', 'note', m.where || 'Em transferência')); }
