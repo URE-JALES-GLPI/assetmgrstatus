@@ -477,7 +477,7 @@ $form     = static function (string $action, string $class = '', string $extra =
         <h3>Termo de entrega no Assignat-ure</h3>
         <p class="amr-muted">Em Assignat-ure &gt; Administração, adicione uma fonte com identificador <b>transferencia</b>, integração <b>Genérica</b> e estes dados. Depois libere os usuários e os técnicos para essa fonte.</p>
         <label class="form-label" for="amr-aurl">URL do endpoint</label>
-        <input class="form-control mb-3" id="amr-aurl" readonly onclick="this.select()" value="<?= $h(rtrim((string) ($CFG_GLPI['url_base'] ?? ''), '/') . '/plugins/assetmgrstatus/front/assignature.php') ?>">
+        <input class="form-control mb-3" id="amr-aurl" readonly onclick="this.select()" value="<?= $h((empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off' ? 'http://' : 'https://') . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $CFG_GLPI['root_doc'] . '/plugins/assetmgrstatus/front/assignature.php') ?>">
         <label class="form-label" for="amr-atok">Token</label>
         <div style="display:flex;gap:8px"><input class="form-control" id="amr-atok" type="password" readonly autocomplete="off" value="<?= $h(RemoteMove::token()) ?>">
             <button type="button" class="btn btn-outline-secondary" onclick="var i=document.getElementById('amr-atok');i.type=i.type==='password'?'text':'password';i.select()">Mostrar</button></div>
