@@ -284,14 +284,15 @@ class RemoteStatus extends CommonGLPI
         $name = (string) $old['entity_name'];
         $cie  = trim($cie);
         $list = self::parseEmails($emails);
-        if (!preg_match('/^[0-9]{3,10}$/D', $cie)) {
+        if (!preg_match('/^[0-9]{3,10}$/D', $cie) || ltrim($cie, '0') === '') {
             throw new RuntimeException($name . ': informe o CIE só com números.');
         }
         foreach ($logins as $id => $other) {
             if ($id === $entityId) {
                 continue;
             }
-            if ((string) $other['cie'] === $cie) {
+            // 049700 e 49700 são o mesmo CIE.
+            if (ltrim((string) $other['cie'], '0') === ltrim($cie, '0')) {
                 throw new RuntimeException('O CIE ' . $cie . ' já é da escola ' . $other['entity_name'] . '.');
             }
             $same = array_intersect($list, self::parseEmails((string) $other['emails']));
@@ -1070,7 +1071,7 @@ class RemoteStatus extends CommonGLPI
         }
         usort($requests, static fn (array $a, array $b): int => strcmp($b['at'], $a['at']) ?: strcmp($a['uuid'], $b['uuid']));
         return [
-            'id' => (int) $login['entities_id'], 'name' => (string) $login['entity_name'], 'cie' => (string) $login['cie'],
+            'id' => (int) $login['entities_id'], 'name' => (string) $login['entity_name'], 'cie' => ltrim((string) $login['cie'], '0'),
             'active' => true, 'salt' => (string) $login['salt'], 'hash' => (string) $login['hash'],
             'iterations' => self::ITERATIONS, 'version' => (string) $login['version'],
             'emails' => self::parseEmails((string) $login['emails']), 'machines' => $list, 'requests' => $requests,

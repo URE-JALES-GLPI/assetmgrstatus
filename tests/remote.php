@@ -158,6 +158,7 @@ namespace Test {
     $ok(preg_match('/^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/', $p) === 1 && strpos(json_encode($DB->t), $p) === false, 'senha gerada e nunca guardada em texto');
     $ok($row['hash'] === hash_pbkdf2('sha256', $p, $row['salt'], 20000, 64) && strlen($row['hash']) === 64, 'hash PBKDF2 com sal');
     $ok($fails(fn () => R::saveLogin(2, '27054', '', true)) !== '', 'CIE repetido recusado');
+    $ok($fails(fn () => R::saveLogin(2, '027054', '', true)) !== '' && $fails(fn () => R::saveLogin(2, '0000', '', true)) !== '', 'CIE repetido com zero na frente recusado');
     $ok($fails(fn () => R::saveLogin(2, '27066', 'um@educacao.sp.gov.br', true)) !== '', 'e-mail de duas escolas recusado');
     $ok($fails(fn () => R::saveLogin(2, '27066', '', true, 'curta')) !== '', 'senha curta recusada');
     $v = $row['version'];
@@ -165,7 +166,7 @@ namespace Test {
     $ok($DB->t[R::LOGINS][0]['version'] === $v, 'salvar sem mudar não derruba sessões');
     R::saveLogin(1, '27054', 'um@educacao.sp.gov.br', true, 'outra-senha-1');
     $ok($DB->t[R::LOGINS][0]['version'] !== $v, 'senha nova derruba sessões');
-    R::saveLogin(2, '27066', '', true, '');
+    R::saveLogin(2, '027066', '', true, '');
 
     $before = $DB->t[R::LOGINS];
     $ok($fails(fn () => R::setPasswordForAll('curta')) !== '' && $DB->t[R::LOGINS] === $before, 'senha única curta não muda ninguém');
@@ -204,6 +205,7 @@ namespace Test {
     $r = R::sync(true);
     $ids = array_column($pushed[1]['machines'], 'id');
     $ok($r['pushed'] === 2 && $ids === [11, 12, 13, 15, 16, 17], 'envia por escola só os tipos permitidos (sem switch)');
+    $ok($pushed[2]['cie'] === '27066', 'CIE vai para a página sem o zero da frente');
     $ok(array_column($pushed[2]['machines'], 'id') === [21], 'cada escola recebe só as máquinas dela');
     $ok($pushed[1]['machines'][1]['locked'] === true, 'transferência vai marcada');
     $ok(R::sync(true)['pushed'] === 0, 'sem mudança não reenvia');

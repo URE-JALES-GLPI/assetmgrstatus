@@ -90,7 +90,7 @@ function public_(body) {
 }
 
 function login_(body) {
-  var cie = String(body.cie || '').replace(/\D/g, '').slice(0, 10);
+  var cie = String(body.cie || '').replace(/\D/g, '').slice(0, 10).replace(/^0+/, '');
   var password = String(body.password || '').trim().slice(0, 100);
   var name = personName_(body.name);
   var id = lookup_(index_().cie, cie);
@@ -580,7 +580,8 @@ function push_(entity) {
     });
     entity.updated = new Date().toISOString();
     write_('escola_' + id + '.json', entity);
-    index.cie[String(entity.cie)] = id;
+    // Sem os zeros da frente: 049700 e 49700 entram na mesma escola.
+    index.cie[String(entity.cie).replace(/^0+/, '')] = id;
     (entity.emails || []).forEach(function (email) { index.email[String(email).toLowerCase()] = id; });
   } else {
     write_('escola_' + id + '.json', null);

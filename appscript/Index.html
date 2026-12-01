@@ -394,7 +394,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('loginForm').onsubmit = async function (e) {
     e.preventDefault();
     $('loginBtn').disabled = true; $('loginBtn').textContent = 'Entrando…'; say($('loginMsg'), '');
-    try { enter(await call({ action: 'login', name: $('fName').value, cie: $('fCie').value, password: $('fPass').value })); }
+    try { enter(await call({ action: 'login', name: $('fName').value, cie: $('fCie').value.replace(/\D/g, '').replace(/^0+/, ''), password: $('fPass').value })); }
     catch (error) { say($('loginMsg'), error.message); }
     $('loginBtn').disabled = false; $('loginBtn').textContent = 'Entrar';
   };
