@@ -360,6 +360,16 @@ function plugin_assetmgrstatus_schema(): bool
             UNIQUE KEY `uuid` (`uuid`),
             KEY `state` (`state`),
             KEY `entities_id` (`entities_id`)";
+    $remote['checks'] = "
+            `month`         CHAR(7)      NOT NULL DEFAULT '',
+            `entities_id`   INT {$sign}  NOT NULL DEFAULT '0',
+            `itemtype`      VARCHAR(100) NOT NULL DEFAULT '',
+            `items_id`      INT {$sign}  NOT NULL DEFAULT '0',
+            `requester`     VARCHAR(255) NOT NULL DEFAULT '',
+            `date_creation` TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `month_item` (`month`, `itemtype`, `items_id`),
+            KEY `entities_id` (`entities_id`)";
     $remote['idents'] = "
             `itemtype`    VARCHAR(100) NOT NULL DEFAULT '',
             `items_id`    INT {$sign}  NOT NULL DEFAULT '0',
@@ -407,14 +417,20 @@ function plugin_assetmgrstatus_schema(): bool
         'move_items_id'    => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_requests` ADD COLUMN `move_items_id` INT {$sign} NOT NULL DEFAULT '0'",
     ]);
     plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_move_items', [
+        'ready_at'         => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_move_items` ADD COLUMN `ready_at` TIMESTAMP NULL DEFAULT NULL",
+        'ready_tried_at'   => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_move_items` ADD COLUMN `ready_tried_at` TIMESTAMP NULL DEFAULT NULL",
         'states_id_before' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_move_items` ADD COLUMN `states_id_before` INT {$sign} NOT NULL DEFAULT '0'",
     ]);
     plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_moves', [
+        'signed_at'          => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `signed_at` TIMESTAMP NULL DEFAULT NULL",
+        'signer_name'        => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `signer_name` VARCHAR(255) NOT NULL DEFAULT ''",
+        'signature_sha256'   => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `signature_sha256` VARCHAR(64) NOT NULL DEFAULT ''",
         'person'             => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `person` VARCHAR(255) NOT NULL DEFAULT ''",
         'document_type'      => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `document_type` VARCHAR(3) NOT NULL DEFAULT ''",
         'document_encrypted' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_moves` ADD COLUMN `document_encrypted` TEXT DEFAULT NULL",
     ]);
     plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_settings', [
+        'assignature_token' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `assignature_token` TEXT DEFAULT NULL",
         'report_emails' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `report_emails` TEXT DEFAULT NULL",
         'tralla_board' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `tralla_board` INT {$sign} NOT NULL DEFAULT '1'",
         'admin_sha' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `admin_sha` VARCHAR(64) NOT NULL DEFAULT ''",
@@ -515,6 +531,7 @@ function plugin_assetmgrstatus_uninstall(): bool
         'glpi_plugin_assetmgrstatus_remote_admins',
         'glpi_plugin_assetmgrstatus_remote_moves',
         'glpi_plugin_assetmgrstatus_remote_idents',
+        'glpi_plugin_assetmgrstatus_remote_checks',
         'glpi_plugin_assetmgrstatus_remote_move_items',
     ] as $table) {
         if ($DB->tableExists($table)) {

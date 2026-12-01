@@ -2,7 +2,7 @@
 
 require_once __DIR__ . '/src/compat.php';
 
-define('PLUGIN_ASSETMGRSTATUS_VERSION', '2.8.0');
+define('PLUGIN_ASSETMGRSTATUS_VERSION', '2.9.0');
 define('PLUGIN_ASSETMGRSTATUS_MIN_GLPI', '10.0.0');
 define('PLUGIN_ASSETMGRSTATUS_MAX_GLPI', '12.0.99');
 
@@ -33,6 +33,11 @@ function plugin_init_assetmgrstatus(): void
 {
     global $PLUGIN_HOOKS;
 
+    // Endpoint do Assignat-ure: autenticado só pelo token, sem sessão.
+    if (class_exists(\Glpi\Http\Firewall::class)) {
+        \Glpi\Http\Firewall::addPluginStrategyForLegacyScripts('assetmgrstatus', '#^/front/assignature\.php$#', \Glpi\Http\Firewall::STRATEGY_NO_CHECK);
+    }
+
     // CSRF compliance - no GLPI 12 o hook foi removido (CheckCsrfListener cuida);
     // mantém true apenas no GLPI <12 para proteger POST (mesmo esquema do kanpro/protocolo).
     if (!ams_is_glpi12_plus()) {
@@ -44,6 +49,7 @@ function plugin_init_assetmgrstatus(): void
     $PLUGIN_HOOKS['secured_fields']['assetmgrstatus'] = [
         'glpi_plugin_assetmgrstatus_remote_settings.secret_encrypted',
         'glpi_plugin_assetmgrstatus_remote_moves.document_encrypted',
+        'glpi_plugin_assetmgrstatus_remote_settings.assignature_token',
     ];
     Plugin::registerClass(\GlpiPlugin\Assetmgrstatus\RemoteStatus::class);
 
@@ -81,5 +87,13 @@ function plugin_init_assetmgrstatus(): void
                 'tools' => 'PluginAssetmgrstatusMenu',
             ];
         }
+    }
+}
+
+/** O Assignat-ure chama com token, sem sessão do GLPI. */
+function plugin_assetmgrstatus_boot(): void
+{
+    if (class_exists(\Glpi\Http\SessionManager::class)) {
+        \Glpi\Http\SessionManager::registerPluginStatelessPath('assetmgrstatus', '#^/front/assignature\.php$#');
     }
 }

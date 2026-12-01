@@ -79,6 +79,8 @@ function public_(body) {
       return list_(session_(body.token, body.auto === true));
     case 'change':
       return change_(session_(body.token), body);
+    case 'check':
+      return check_(session_(body.token), body);
     case 'ident':
       return ident_(session_(body.token), body);
     case 'transfer':
@@ -253,9 +255,18 @@ function list_(session) {
     }
   });
   var numbers = idents_(entity, outbox_());
-  entity.machines.forEach(function (m) { m.ident = numbers[m.id] || 0; });
+  var counted = {};
+  outbox_().checks.forEach(function (b) {
+    if (b.entity === entity.id && b.month === entity.month) {
+      b.ids.forEach(function (id) { counted[id] = true; });
+    }
+  });
+  entity.machines.forEach(function (m) {
+    m.ident = numbers[m.id] || 0;
+    m.checked = !!m.checked || !!counted[m.id];
+  });
   return {
-    ok: true, idents: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
+    ok: true, idents: true, month: entity.month || '', month_name: entity.month_name || '', school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
     google: session.via.indexOf('Google ') === 0, statuses: settings_().statuses || [],
     need_problems: settings_().need_problems || [], checklists: settings_().problems || {}, machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
   };
@@ -299,6 +310,34 @@ function idents_(entity, box) {
     }
   });
   return numbers;
+}
+
+/** Inventário do mês: confirma as máquinas que estão na escola. Confirmar de novo não muda nada. */
+function check_(session, body) {
+  var uuid = String(body.uuid || '');
+  var ids = (Array.isArray(body.ids) ? body.ids : []).map(Number);
+  if (!/^[a-f0-9]{32}$/.test(uuid) || !ids.length || ids.length > MAX_ITEMS) {
+    throw new Error('Pedido inválido.');
+  }
+  return withLock_(function () {
+    var entity = fresh_(session);
+    var box = outbox_();
+    if (!entity.month || String(body.month || '') !== entity.month) {
+      throw new Error('O mês do inventário mudou. Atualize a página.');
+    }
+    var valid = ids.filter(function (id, i) {
+      return ids.indexOf(id) === i && !box.checks.some(function (b) { return b.entity === entity.id && b.month === entity.month && b.ids.indexOf(id) >= 0; })
+        && entity.machines.some(function (m) { return m.id === id && !m.locked && !m.checked; });
+    });
+    if (valid.length && !box.checks.some(function (b) { return b.uuid === uuid; })) {
+      if (box.checks.length >= MAX_OUTBOX) {
+        throw new Error('Muitas confirmações esperando o GLPI. Tente mais tarde.');
+      }
+      box.checks.push({ uuid: uuid, entity: entity.id, month: entity.month, ids: valid, by: session.name, via: session.via });
+      write_('saida.json', box);
+    }
+    return list_({ entity: entity, name: session.name, via: session.via });
+  });
 }
 
 /** Identificação: número que não se repete na escola. Vale tudo ou nada. */
@@ -432,6 +471,7 @@ function transfer_(session, body) {
       var machine = entity.machines.filter(function (m) { return m.id === id; })[0];
       var problem = !machine ? 'Esta máquina não é da sua escola.'
         : machine.locked ? (machine.where || 'Está em transferência') + '.'
+        : machine.status === 'Inservível' ? 'Está Inservível: só a URE pode mudar.'
         : machine.base !== String(item.base || '') ? 'Mudou no GLPI. Confira a lista atualizada e tente de novo.'
         : busy_(entity, box, id) ? 'Já tem uma mudança a caminho.'
         : chosen.some(function (m) { return m.id === id; }) ? 'Repetida.' : '';
@@ -493,6 +533,8 @@ function change_(session, body) {
         problem = back ? 'Não está na assistência técnica.' : (machine.where || 'Está em transferência') + '.';
       } else if (machine.base !== String(item.base || '')) {
         problem = 'Mudou no GLPI. Confira a lista atualizada e tente de novo.';
+      } else if (!back && machine.status === 'Inservível') {
+        problem = 'Está Inservível: só a URE pode mudar.';
       } else if (!back && machine.status === status) {
         problem = 'Já está com este status.';
       } else if (busy_(entity, box, id)) {
@@ -587,7 +629,7 @@ function adminList_(admin) {
     };
   });
   return {
-    ok: true, admin: true, name: admin.name || admin.login,
+    ok: true, admin: true, stats: admin_().stats || null, name: admin.name || admin.login,
     requests: arriving.reverse().concat(requests.map(function (r) {
       if (r.state === 'pending' && sent[r.uuid] !== undefined) {
         r.state = sent[r.uuid] ? 'approving' : 'rejecting';
@@ -669,7 +711,7 @@ function glpi_(body) {
       return withLock_(function () { return push_(body.entity); });
     case 'push_admin':
       return withLock_(function () {
-        write_('admin.json', { admins: body.data.admins || [], requests: body.data.requests || [] });
+        write_('admin.json', { admins: body.data.admins || [], requests: body.data.requests || [], stats: body.data.stats || null });
         return { ok: true };
       });
     case 'ack':
@@ -692,7 +734,7 @@ function pull_(settings) {
     CacheService.getScriptCache().remove('config');
   }
   var box = outbox_();
-  return { ok: true, changes: box.changes.slice(0, 100), moves: box.moves.slice(0, 50), idents: box.idents.slice(0, 50), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
+  return { ok: true, changes: box.changes.slice(0, 100), moves: box.moves.slice(0, 50), idents: box.idents.slice(0, 50), checks: box.checks.slice(0, 100), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
 }
 
 function push_(entity) {
@@ -734,7 +776,7 @@ function ack_(uuids) {
   (Array.isArray(uuids) ? uuids : []).forEach(function (uuid) { done[uuid] = true; });
   var box = outbox_();
   var keep = function (row) { return !done[row.uuid]; };
-  write_('saida.json', { changes: box.changes.filter(keep), moves: box.moves.filter(keep), idents: box.idents.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep), decisions: box.decisions.filter(keep) });
+  write_('saida.json', { changes: box.changes.filter(keep), moves: box.moves.filter(keep), idents: box.idents.filter(keep), checks: box.checks.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep), decisions: box.decisions.filter(keep) });
   return { ok: true };
 }
 
@@ -766,7 +808,7 @@ function entity_(id) {
 
 function outbox_() {
   var box = read_('saida.json') || {};
-  return { changes: box.changes || [], moves: box.moves || [], idents: box.idents || [], events: box.events || [], passwords: box.passwords || [], decisions: box.decisions || [] };
+  return { changes: box.changes || [], moves: box.moves || [], idents: box.idents || [], checks: box.checks || [], events: box.events || [], passwords: box.passwords || [], decisions: box.decisions || [] };
 }
 
 /** Para o log do GLPI. Chamar sempre dentro de withLock_. */

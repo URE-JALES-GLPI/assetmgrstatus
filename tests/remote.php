@@ -85,9 +85,15 @@ namespace {
             }
             $this->last = count($this->t[$t] ?? []) + 1;
             if (str_ends_with($t, '_remote_moves')) {
-                $v += ['tralla_cards_id' => 0, 'report_sent_at' => null, 'report_error' => '', 'report_to' => '', 'date_decision' => null];
+                $v += ['tralla_cards_id' => 0, 'report_sent_at' => null, 'report_error' => '', 'report_to' => '', 'date_decision' => null, 'signed_at' => null, 'signer_name' => '', 'signature_sha256' => ''];
             } elseif (str_ends_with($t, '_move_items')) {
-                $v += ['status_back' => '', 'states_id_before' => 0];
+                $v += ['status_back' => '', 'states_id_before' => 0, 'ready_at' => null, 'ready_tried_at' => null];
+            } elseif (str_ends_with($t, '_remote_checks')) {
+                foreach ($this->t[$t] ?? [] as $r) {
+                    if ([$r['month'], $r['itemtype'], $r['items_id']] === [$v['month'], $v['itemtype'], $v['items_id']]) {
+                        throw new RuntimeException('Duplicate check');
+                    }
+                }
             }
             $this->t[$t][] = $v + ['pushed_sha' => '', 'transfer_status' => null, 'id' => count($this->t[$t] ?? []) + 1];
             return true;
@@ -119,11 +125,13 @@ namespace {
     require __DIR__ . '/../src/RemoteStatus.php';
     require __DIR__ . '/../src/RemoteMove.php';
     require __DIR__ . '/../src/RemoteIdent.php';
+    require __DIR__ . '/../src/RemoteCheck.php';
     define('ERROR', 2);
 }
 
 namespace Test {
 
+    use GlpiPlugin\Assetmgrstatus\RemoteCheck as C;
     use GlpiPlugin\Assetmgrstatus\RemoteIdent as I;
     use GlpiPlugin\Assetmgrstatus\RemoteMove as M;
     use GlpiPlugin\Assetmgrstatus\RemoteStatus as R;
@@ -599,6 +607,89 @@ namespace Test {
     $ok($get($c['uuid'])['state'] === 'applied' && str_contains($get($c['uuid'])['note'], 'Não desfeito'), 'o motivo de não desfazer aparece no pedido');
     \Session::$user = 7;
     R::removeAdmin(7);
+    R::sync(true);
+
+    // Inservível: só a URE
+    $was = $state(17);
+    $DB->t['glpi_states'][] = ['id' => 31, 'name' => 'Inservível'];
+    $DB->update('glpi_assets_assets', ['states_id' => 31], ['id' => 17]);
+    R::sync(true);
+    $ok(R::machine(17)['status'] === 'Inservível', 'estado Inservível reconhecido');
+    $x = $mk(1, 17, 'Disponível');
+    R::ingest($x);
+    $u = $mv(1, [17], 'ure');
+    M::ingest($u);
+    $ok($get($x['uuid'])['state'] === 'invalid' && str_contains($get($x['uuid'])['note'], 'só a URE') && $gm($u['uuid'])['state'] === 'invalid' && $state(17) === 31, 'Inservível: escola não muda nem transfere');
+    $DB->update('glpi_assets_assets', ['states_id' => 9], ['id' => 17]);
+    R::sync(true);
+    $u = $mv(1, [17], 'tech');
+    M::ingest($u);
+    $DB->update('glpi_assets_assets', ['states_id' => 31], ['id' => 17]);
+    R::sync(true);
+    $x = $mk(1, 17, 'Disponível', ['back' => true, 'reason' => '']);
+    R::ingest($x);
+    $ok($get($x['uuid'])['state'] === 'applied' && $gm($u['uuid'])['state'] === 'done' && $state(17) === 31, 'voltou da assistência, mas continua Inservível');
+    $ok(!R::canUndo($get($x['uuid'])) || $fails(fn () => R::undo($get($x['uuid'])['id'])) !== '' || $state(17) === 31, 'desfazer esse retorno não ressuscita a máquina');
+    foreach ($DB->t[M::ITEMS] as $it) { $DB->update(M::ITEMS, ['status' => 'back'], ['id' => $it['id'], 'status' => 'out']); }
+    $DB->update('glpi_assets_assets', ['states_id' => 9], ['id' => 17]);
+    R::sync(true);
+
+    // Termo e aviso de retirada
+    $open = true;
+    $u = $mv(1, [17, 16], 'ure');
+    M::ingest($u);
+    $ref = 'transferencia:' . $gm($u['uuid'])['id'];
+    $ok(M::term($ref) === null, 'sem aprovação não há termo');
+    M::decide($gm($u['uuid'])['id'], true);
+    $ok(!M::checkToken(''), 'sem token ninguém entra');
+    $tok = M::token();
+    $ok(strlen($tok) === 64 && M::token() === $tok && M::checkToken($tok) && !M::checkToken('x') && !str_contains(json_encode($DB->t), $tok), 'token do termo criado uma vez e guardado cifrado');
+    $ok(count(M::term($ref)['machines']) === 2 && M::term($ref)['status'] === 'pending' && in_array($ref, array_column(M::pendingTerms(50, 0), 'id'), true) && !str_contains(json_encode(M::term($ref)), '529'), 'termo com as máquinas, sem o documento');
+    $ready = [];
+    $isReady = true;
+    $mailReady = true;
+    M::$cardReady = static function ($t, $i) use (&$isReady) { return $isReady && $i === 17; };
+    M::$readyMailer = static function ($to, $move, $items) use (&$ready, &$mailReady) { if (!$mailReady) { throw new \RuntimeException('smtp'); } $ready[] = [$to, array_column($items, 'items_id')]; };
+    $mailReady = false;
+    R::sync(true);
+    $mailReady = true;
+    R::sync(true);
+    $ok($ready === [], 'aviso que falhou espera 10 minutos');
+    $DB->update(M::ITEMS, ['ready_tried_at' => date('Y-m-d H:i:s', time() - 700)], ['items_id' => 17, 'status' => 'out']);
+    R::sync(true);
+    R::sync(true);
+    $ok($ready === [[['escola@x.gov.br'], [17]]], 'Retirada avisa a escola uma vez, só da máquina pronta e só a escola');
+    $ok(array_column($pushed[1]['machines'], 'where', 'id')[17] === 'Pronta para retirar na URE', 'página mostra que está pronta');
+    $sg = ['id' => $ref, 'signer_name' => 'Maria da Silva', 'signature_sha256' => str_repeat('a', 64)];
+    $ok($fails(fn () => M::completeSignature(['id' => 'transferencia:999'] + $sg)) !== '' && $fails(fn () => M::completeSignature(['signature_sha256' => 'x'] + $sg)) !== '' && $fails(fn () => M::completeSignature(['id' => []] + $sg)) !== '', 'assinatura inválida recusada');
+    M::completeSignature($sg);
+    M::completeSignature($sg);
+    $ok($gm($u['uuid'])['signer_name'] === 'Maria da Silva' && M::term($ref)['status'] === 'done' && !in_array($ref, array_column(M::pendingTerms(50, 0), 'id'), true), 'assinatura registrada uma vez e sai da lista');
+    $ok($fails(fn () => M::completeSignature(['signature_sha256' => str_repeat('b', 64)] + $sg)) !== '', 'outra assinatura não troca a primeira');
+    $open = false;
+    R::sync(true);
+
+    // Inventário do mês e painel
+    $ck = static fn (int $ent, array $ids, ?string $month = null): array => ['uuid' => bin2hex(random_bytes(16)), 'entity' => $ent, 'month' => $month ?? date('Y-m'), 'ids' => $ids, 'by' => 'Ana', 'via' => 'CIE 27054'];
+    $box['checks'] = [$ck(1, [17, 21, 999, 'x', []])];
+    R::sync();
+    $ok(isset(C::rows(date('Y-m'))[$TYPE . '#17']) && count(C::rows(date('Y-m'))) === 1 && array_column($pushed[1]['machines'], 'checked', 'id')[17] === true && $pushed[1]['month'] === date('Y-m'), 'confirmação guardada só para máquina da escola');
+    $box['checks'] = [];
+    $ok(C::ingest($ck(1, [17])) === 0 && C::ingest($ck(1, [16], '2020-01')) === 0 && C::ingest($ck(0, [16])) === 0 && C::ingest(['ids' => 'x', 'month' => []]) === 0, 'confirmação repetida, de mês velho ou malformada não entra');
+    $sum = C::summary(R::machines([]), date('Y-m'))[1];
+    $ok($sum['checked'] === 1 && count($sum['missing']) === $sum['expected'] - 1 && !in_array(12, array_column($sum['missing'], 'id'), true), 'resumo por escola deixa de fora o que está travado');
+    $u = $mv(1, [16], 'tech');
+    M::ingest($u);
+    $DB->update(M::MOVES, ['date_request' => date('Y-m-d H:i:s', time() - 40 * 86400)], ['uuid' => $u['uuid']]);
+    $away = C::away();
+    $ok(count($away) === 1 && C::days($away[0]['since']) >= 39 && $away[0]['school'] === 'EE Um', 'assistência parada aparece com os dias');
+    $DB->insert(R::ADMINS, ['users_id' => 7, 'login' => 'leo', 'name' => '', 'salt' => 'x', 'hash' => 'x', 'version' => 'v7']);
+    R::sync(true);
+    $ok($adminData['stats']['away'] === $away && array_column($adminData['stats']['schools'], 'checked', 'name')['EE Um'] === 1 && array_sum(array_column($adminData['stats']['problems'], 'count')) > 0, 'painel da URE recebe os números');
+    R::removeAdmin(7);
+    R::sync(true);
+    $ok($adminData['stats'] === null, 'sem acesso da URE nada do painel vai para o Google');
+    M::undo($gm($u['uuid'])['id']);
     R::sync(true);
 
     // Identificação

@@ -28,6 +28,8 @@ class RemoteMove
     public static $cardMaker = null;
     public static $cardOpen  = null;
     public static $mailer    = null;
+    public static $cardReady = null;
+    public static $readyMailer = null;
 
     public static function get(int $id): ?array
     {
@@ -52,7 +54,7 @@ class RemoteMove
             $moveId = (int) $item['moves_id'];
             $kinds[$moveId] ??= (string) (self::get($moveId)['kind'] ?? '');
             $open[$item['itemtype'] . '#' . $item['items_id']] = ['kind' => $kinds[$moveId], 'status' => (string) $item['status'],
-                'id' => (int) $item['id'], 'moves_id' => $moveId];
+                'ready' => !empty($item['ready_at']), 'id' => (int) $item['id'], 'moves_id' => $moveId];
         }
         return $open;
     }
@@ -60,7 +62,7 @@ class RemoteMove
     /** Texto mostrado na página para a máquina travada. */
     public static function where(array $open): string
     {
-        return $open['status'] === 'waiting' ? 'Aguardando a URE aprovar' : ($open['kind'] === 'tech' ? 'Na assistência técnica' : 'Na URE');
+        return $open['status'] === 'waiting' ? 'Aguardando a URE aprovar' : ($open['kind'] === 'tech' ? 'Na assistência técnica' : ($open['ready'] ? 'Pronta para retirar na URE' : 'Na URE'));
     }
 
     /** Nome completo em maiúsculas, ou '' quando não dá para aceitar. */
@@ -150,6 +152,9 @@ class RemoteMove
             $problem = RemoteStatus::problem($machine, $entityId, RemoteStatus::text($row['base'] ?? '', 24));
             if (isset($accepted[$id])) {
                 continue;
+            }
+            if ($problem === null && $machine['status'] === RemoteStatus::LOCKED_STATUS) {
+                $problem = ['invalid', 'está Inservível: só a URE pode mudar.'];
             }
             if ($problem !== null) {
                 $skipped[] = ($machine !== null && $machine['entities_id'] === $entityId ? $machine['name'] : 'Máquina') . ': ' . $problem[1];
@@ -409,6 +414,7 @@ class RemoteMove
                     $DB->update(self::ITEMS, ['status' => 'back', 'date_back' => date('Y-m-d H:i:s')], ['id' => (int) $item['id']]);
                 }
             }
+            self::notifyReady($move);
             self::finishIfDone((int) $move['id']);
         }
         foreach ($DB->request(['FROM' => self::MOVES, 'WHERE' => ['kind' => 'ure', 'state' => ['applied', 'done'], 'report_sent_at' => null]]) as $move) {
@@ -419,6 +425,53 @@ class RemoteMove
                 self::sendReport((int) $move['id']);
             }
         }
+    }
+
+    /** Card na Retirada: avisa a escola uma vez por máquina. Se o e-mail falhar, tenta de novo em 10 minutos. */
+    private static function notifyReady(array $move): void
+    {
+        global $DB;
+        $ready = [];
+        foreach (self::items((int) $move['id']) as $item) {
+            $tried = strtotime((string) ($item['ready_tried_at'] ?? ''));
+            if ((string) $item['status'] === 'out' && empty($item['ready_at']) && ($tried === false || $tried < time() - 600)
+                && self::isCardReady((string) $item['itemtype'], (int) $item['items_id'])) {
+                $ready[] = $item;
+            }
+        }
+        if ($ready === []) {
+            return;
+        }
+        $ids = array_map(static fn (array $i): int => (int) $i['id'], $ready);
+        $now = date('Y-m-d H:i:s');
+        try {
+            $to = self::schoolEmails((int) $move['entities_id']);
+            if ($to === []) {
+                throw new RuntimeException('a escola não tem e-mail nos contatos do Tralla.');
+            }
+            if (self::$readyMailer !== null) {
+                (self::$readyMailer)($to, $move, $ready);
+            } else {
+                self::mailReady($to, $move, $ready);
+            }
+            $DB->update(self::ITEMS, ['ready_at' => $now, 'ready_tried_at' => $now], ['id' => $ids]);
+            RemoteStatus::log('sync', 'Transferência #' . $move['id'] . ': escola avisada que ' . count($ready) . ' máquina(s) estão prontas para retirar (' . implode(', ', $to) . ')');
+        } catch (Throwable $e) {
+            $first = empty($ready[0]['ready_tried_at']);
+            $DB->update(self::ITEMS, ['ready_tried_at' => $now], ['id' => $ids]);
+            if ($first) {
+                RemoteStatus::log('error', 'Transferência #' . $move['id'] . ': aviso de retirada não enviado, ' . $e->getMessage());
+            }
+        }
+    }
+
+    private static function isCardReady(string $itemtype, int $itemsId): bool
+    {
+        if (self::$cardReady !== null) {
+            return (bool) (self::$cardReady)($itemtype, $itemsId);
+        }
+        return class_exists('PluginTrallaAsset') && method_exists('PluginTrallaAsset', 'isReadyForWithdrawal')
+            && \PluginTrallaAsset::isReadyForWithdrawal($itemtype, $itemsId);
     }
 
     /** null = o Tralla não está disponível para responder: a máquina continua travada. */
@@ -454,8 +507,15 @@ class RemoteMove
         ];
     }
 
-    /** @return string[] E-mails da escola (contatos do Tralla, ou os do login) e os fixos da configuração. */
+    /** @return string[] E-mails da escola e os fixos da configuração. */
     public static function recipients(int $entityId): array
+    {
+        $fixed = preg_split('/\s+/', (string) (RemoteStatus::settings()['report_emails'] ?? ''), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        return array_values(array_unique(array_merge(self::schoolEmails($entityId), array_filter($fixed, static fn (string $e): bool => filter_var($e, FILTER_VALIDATE_EMAIL) !== false))));
+    }
+
+    /** @return string[] Contatos da escola no Tralla ou, sem nenhum, os e-mails do login. */
+    public static function schoolEmails(int $entityId): array
     {
         global $DB;
         $emails = [];
@@ -468,7 +528,6 @@ class RemoteMove
             $login  = $DB->request(['FROM' => RemoteStatus::LOGINS, 'WHERE' => ['entities_id' => $entityId], 'LIMIT' => 1])->current();
             $emails = preg_split('/\s+/', (string) ($login['emails'] ?? ''), -1, PREG_SPLIT_NO_EMPTY) ?: [];
         }
-        $emails = array_merge($emails, preg_split('/\s+/', (string) (RemoteStatus::settings()['report_emails'] ?? ''), -1, PREG_SPLIT_NO_EMPTY) ?: []);
         return array_values(array_unique(array_filter($emails, static fn (string $e): bool => filter_var($e, FILTER_VALIDATE_EMAIL) !== false)));
     }
 
@@ -615,6 +674,118 @@ class RemoteMove
         $email->attach(self::pdf($data), 'transferencia-' . $move['id'] . '.pdf', 'application/pdf');
         if (!$mailer->send()) {
             throw new RuntimeException('O e-mail não foi enviado: ' . (string) $mailer->getError());
+        }
+    }
+
+    private static function mailReady(array $to, array $move, array $items): void
+    {
+        global $CFG_GLPI;
+        $from = trim((string) ($CFG_GLPI['from_email'] ?? '')) ?: trim((string) ($CFG_GLPI['admin_email'] ?? ''));
+        if ($from === '') {
+            throw new RuntimeException('configure o e-mail remetente nas notificações do GLPI.');
+        }
+        $list = '';
+        foreach ($items as $item) {
+            $list .= '<li>' . self::h($item['item_name']) . ' <span style="color:#6b778c">' . self::h(trim($item['category'] . ' · ' . $item['serial'], ' ·')) . '</span></li>';
+        }
+        $html = '<table width="100%" cellpadding="0" cellspacing="0" style="background:#ebeff2;font-family:Arial,sans-serif"><tr><td align="center" style="padding:24px 12px">'
+            . '<table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px;color:#172b4d;font-size:14px;line-height:1.5;max-width:600px;text-align:left">'
+            . '<tr><td style="border-bottom:4px solid #f18900;padding:20px 24px"><div style="color:#6b778c;font-size:11px;font-weight:bold">[URE] INVENTÁRIO DE ATIVOS</div>'
+            . '<div style="font-size:20px;font-weight:bold">Equipamentos prontos para retirar</div></td></tr><tr><td style="padding:20px 24px">'
+            . '<p>Os equipamentos abaixo, da transferência #' . (int) $move['id'] . ', já podem ser retirados na URE Jales.</p>'
+            . '<ul style="margin:0;padding-left:20px">' . $list . '</ul></td></tr>'
+            . '<tr><td style="background:#454d55;border-radius:0 0 8px 8px;color:#ffffff;font-size:12px;padding:12px 24px">Unidade Regional de Ensino de Jales</td></tr></table></td></tr></table>';
+        $mailer = new \GLPIMailer();
+        $email  = $mailer->getEmail();
+        $email->from(new \Symfony\Component\Mime\Address($from, 'URE Inventário'));
+        $email->to(...$to);
+        $email->subject('[URE Jales] Equipamentos prontos para retirar - transferência #' . (int) $move['id']);
+        $email->html($html);
+        $email->text('Os equipamentos da transferência #' . (int) $move['id'] . ' já podem ser retirados na URE Jales: ' . implode(', ', array_column($items, 'item_name')) . '.');
+        if (!$mailer->send()) {
+            throw new RuntimeException('o e-mail não foi enviado: ' . (string) $mailer->getError());
+        }
+    }
+
+    // ---- Termo de entrega no Assignat-ure ----
+
+    public static function token(): string
+    {
+        $encrypted = (string) (RemoteStatus::settings()['assignature_token'] ?? '');
+        if ($encrypted !== '') {
+            return (string) (new GLPIKey())->decrypt($encrypted);
+        }
+        $token = bin2hex(random_bytes(32));
+        RemoteStatus::store(['assignature_token' => (new GLPIKey())->encrypt($token)]);
+        return $token;
+    }
+
+    /** Sem token criado (tela de configuração nunca aberta), ninguém entra. */
+    public static function checkToken(string $given): bool
+    {
+        $encrypted = (string) (RemoteStatus::settings()['assignature_token'] ?? '');
+        $token = $encrypted === '' ? '' : (string) (new GLPIKey())->decrypt($encrypted);
+        return $token !== '' && $given !== '' && hash_equals($token, $given);
+    }
+
+    public static function pendingTerms(int $limit, int $offset): array
+    {
+        global $DB;
+        $list = [];
+        foreach ($DB->request(['FROM' => self::MOVES, 'WHERE' => ['kind' => 'ure', 'state' => 'applied', 'signed_at' => null],
+            'ORDER' => ['id ASC'], 'START' => $offset, 'LIMIT' => $limit]) as $move) {
+            $list[] = self::termData($move);
+        }
+        return $list;
+    }
+
+    public static function term(string $ref): ?array
+    {
+        $move = preg_match('/^transferencia:([0-9]{1,10})$/D', $ref, $m) ? self::get((int) $m[1]) : null;
+        return $move !== null && (string) $move['kind'] === 'ure' && in_array((string) $move['state'], ['applied', 'done'], true) ? self::termData($move) : null;
+    }
+
+    private static function termData(array $move): array
+    {
+        $machines = [];
+        foreach (self::items((int) $move['id']) as $item) {
+            if (!in_array((string) $item['status'], ['dropped', 'waiting'], true)) {
+                $machines[] = ['label' => (string) $item['item_name'], 'model_name' => (string) $item['category'], 'status_label' => 'Recebido',
+                    'report' => (string) $item['serial'] !== '' ? 'Nº de série: ' . $item['serial'] : ''];
+            }
+        }
+        return [
+            'id' => 'transferencia:' . $move['id'], 'code' => 'T-' . $move['id'], 'status' => empty($move['signed_at']) ? 'pending' : 'done',
+            'title' => RemoteStatus::names('glpi_entities')[(int) $move['entities_id']] ?? '',
+            'description' => count($machines) . ' equipamento(s) da escola para a URE'
+                . ((string) $move['person'] !== '' ? '. Responsável pela entrega: ' . $move['person'] : ''),
+            'board' => ['name' => 'Transferências das escolas'], 'machines' => $machines,
+        ];
+    }
+
+    /** Retorno do Assignat-ure. Repetido não muda nada. */
+    public static function completeSignature(array $data): void
+    {
+        global $DB;
+        $ref  = is_string($data['id'] ?? null) ? $data['id'] : '';
+        $move = preg_match('/^transferencia:([0-9]{1,10})$/D', $ref, $m) ? self::get((int) $m[1]) : null;
+        $sha  = is_string($data['signature_sha256'] ?? null) ? strtolower($data['signature_sha256']) : '';
+        $name = RemoteStatus::text($data['signer_name'] ?? '', 255);
+        if ($move === null || (string) $move['kind'] !== 'ure' || !in_array((string) $move['state'], ['applied', 'done'], true)) {
+            throw new RuntimeException('Transferência não encontrada.');
+        }
+        if ($name === '' || !preg_match('/^[a-f0-9]{64}$/D', $sha)) {
+            throw new RuntimeException('Assinatura inválida.');
+        }
+        if (!empty($move['signed_at'])) {
+            if (!hash_equals((string) $move['signature_sha256'], $sha)) {
+                throw new RuntimeException('Esta transferência já foi assinada.');
+            }
+            return;
+        }
+        $DB->update(self::MOVES, ['signed_at' => date('Y-m-d H:i:s'), 'signer_name' => $name, 'signature_sha256' => $sha], ['id' => (int) $move['id'], 'signed_at' => null]);
+        if (RemoteStatus::affectedRows() === 1) {
+            RemoteStatus::log('login', 'Transferência #' . $move['id'] . ': termo de entrega assinado por ' . $name);
         }
     }
 }

@@ -233,6 +233,26 @@ c = login('27066', 'senha-da-dois');
 glpi('push', { entity: { id: 2, active: false } });
 ok(raw({ action: 'list', token: c.token }).expired && !login('27066', 'senha-da-dois').ok, 'desativar a escola derruba e impede entrar');
 ok(Object.values(files).find(f => f.n === 'escola_2.json').c === 'null', 'desativar apaga os dados da escola no Drive');
+glpi('push', { entity: school(1, '27054', 'senha-final-um', { version: 'v10', month: '2026-12', month_name: 'dezembro de 2026', machines: [
+  { id: 1, name: 'A', type: 'Desktop', status: 'Disponível', base: 'x', locked: false, checked: false },
+  { id: 2, name: 'B', type: 'Desktop', status: 'Inservível', base: 'y', locked: false, checked: false },
+  { id: 3, name: 'C', type: 'Desktop', status: 'Em manutenção', base: 'z', locked: true, move: 'tech', checked: false }] }) });
+c = login('27054', 'senha-final-um');
+ok(c.month === '2026-12' && /só a URE/.test(change(c.token, [{ id: 2, base: 'y', uuid: uuid() }], 'Disponível', []).problems[0].error), 'Inservível não muda pela página');
+ok(/só a URE/.test(JSON.stringify(tr(c.token, [{ id: 2, base: 'y' }], 'tech'))), 'Inservível não transfere pela página');
+const cu = uuid(), chk = (ids, u2 = uuid(), month = '2026-12', token = c.token) => raw({ action: 'check', token, uuid: u2, month, ids });
+ok(chk([1], uuid(), '2026-11').ok === false && chk([], uuid()).ok === false && chk('x').ok === false && chk([1], 'x').ok === false && chk([1], uuid(), '2026-12', 'x').expired, 'confirmação malformada, de outro mês ou sem sessão barrada');
+const k1 = chk([1, 1, 3, 21], cu);
+ok(k1.ok && k1.machines.find(m => m.id === 1).checked && !k1.machines.find(m => m.id === 3).checked, 'confirmação aparece na hora, só do que está na escola');
+chk([1], cu); chk([1]);
+let cks = glpi('pull', { settings }).checks;
+ok(cks.length === 1 && cks[0].ids.join() === '1' && cks[0].entity === 1 && cks[0].month === '2026-12', 'confirmação vai para o GLPI uma vez');
+glpi('ack', { uuids: [cu] });
+ok(glpi('pull', { settings }).checks.length === 0, 'confirmação recebida sai da fila');
+glpi('push_admin', { data: { admins: [adm(7, 'leo', 'senha-da-ure-7')], requests: [], stats: { month: 'dezembro', schools: [], away: [], late: 30, problems: [] } } });
+now += 16 * 60000;
+ok(al('leo', 'senha-da-ure-7').stats.late === 30 && login('27054', 'senha-final-um').stats === undefined, 'painel só para a URE');
+
 const id = Object.keys(files).find(k => files[k].n === 'saida.json'), old = ctx.DriveApp.getFileById;
 ctx.DriveApp.getFileById = k => { if (k === id) throw new Error('Drive fora'); return old(k); };
 ok(!glpi('pull', { settings }).ok, 'falha do Drive não vira fila vazia');

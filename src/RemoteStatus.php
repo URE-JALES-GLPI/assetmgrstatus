@@ -46,6 +46,8 @@ class RemoteStatus extends CommonGLPI
 
     /** O que a escola pode escolher; os demais status só mudam pela URE ou pelo Tralla. */
     public const SCHOOL_STATUSES = ['Disponível', 'Chamado aberto', 'Danificado', 'Não localizado'];
+    /** Só a URE tira uma máquina daqui. */
+    public const LOCKED_STATUS   = 'Inservível';
     public const NEED_PROBLEMS   = ['Chamado aberto', 'Danificado'];
 
     /**
@@ -108,7 +110,7 @@ class RemoteStatus extends CommonGLPI
         return is_array($row) ? $row : [];
     }
 
-    private static function store(array $values): void
+    public static function store(array $values): void
     {
         global $DB;
         $row = self::settings();
@@ -456,7 +458,7 @@ class RemoteStatus extends CommonGLPI
     }
 
     /** O que o administrador vê na página. Sem nenhum acesso criado, nada vai para o Google. */
-    private static function adminSnapshot(): array
+    private static function adminSnapshot(array $machines): array
     {
         global $DB;
         $admins = [];
@@ -487,13 +489,14 @@ class RemoteStatus extends CommonGLPI
                         'school' => $schools[(int) $m['entities_id']] ?? '', 'name' => 'Transferir ' . count($items) . ' para ' . (RemoteMove::KINDS[$m['kind']] ?? '?'),
                         'items' => array_map(static fn (array $i): string => $i['item_name'] . ((string) $i['category'] !== '' ? ' (' . $i['category'] . ')' : ''), $items),
                         'reason' => (string) $m['reason'], 'person' => (string) $m['person'], 'by' => (string) $m['requester'], 'via' => (string) $m['via'], 'state' => (string) $m['state'],
-                        'note' => trim($m['note'] . ($m['report_sent_at'] ? ' Relatório enviado por e-mail.' : ((string) $m['report_error'] !== '' ? ' Relatório não enviado: ' . $m['report_error'] : ''))),
+                        'note' => trim($m['note'] . ($m['report_sent_at'] ? ' Relatório enviado por e-mail.' : ((string) $m['report_error'] !== '' ? ' Relatório não enviado: ' . $m['report_error'] : ''))
+                            . ($m['signed_at'] ? ' Termo assinado por ' . $m['signer_name'] . '.' : '')),
                         'at' => (string) $m['date_request']];
                 }
             }
             $requests = array_merge($moves, $requests);
         }
-        return ['admins' => $admins, 'requests' => $requests];
+        return ['admins' => $admins, 'requests' => $requests, 'stats' => $admins === [] ? null : RemoteCheck::stats($machines)];
     }
 
     // ---- Tralla ----
@@ -595,7 +598,7 @@ class RemoteStatus extends CommonGLPI
      * Máquinas das escolas, lidas agora do banco.
      * @return array<int, array<string, mixed>>
      */
-    private static function machines(array $where): array
+    public static function machines(array $where): array
     {
         global $DB;
         $types = [];
@@ -826,6 +829,9 @@ class RemoteStatus extends CommonGLPI
             $problem = $back && $move === 0 && $machine !== null && $machine['entities_id'] === $entityId
                 ? ['invalid', 'A máquina não está na assistência técnica.']
                 : self::problem($machine, $entityId, self::text($change['base'] ?? '', 24), $move);
+            if ($problem === null && !$back && $machine['status'] === self::LOCKED_STATUS) {
+                $problem = ['invalid', 'A máquina está Inservível: só a URE pode mudar.'];
+            }
         }
         if ($problem === null && $DB->request([
             'FROM' => self::REQUESTS, 'WHERE' => ['items_id' => $itemId, 'state' => 'pending'], 'LIMIT' => 1,
@@ -854,7 +860,10 @@ class RemoteStatus extends CommonGLPI
             $row['id'] = (int) $DB->insertId();
             if ($problem === null) {
                 $error = $back ? RemoteMove::ingestReturn($change, $machine, $sheet, $problems) : null;
-                if ($error === null && !self::apply($row, $machine, '', 0, $problems)) {
+                // Voltou da assistência, mas a URE já deu como inservível: confirma só o retorno.
+                if ($error === null && $machine['status'] === self::LOCKED_STATUS) {
+                    $DB->update(self::REQUESTS, ['note' => 'Retorno confirmado. Continua Inservível.'], ['id' => $row['id']]);
+                } elseif ($error === null && !self::apply($row, $machine, '', 0, $problems)) {
                     $error = 'O plugin não aceitou a mudança (máquina em transferência).';
                 }
                 if ($error !== null) {
@@ -1106,9 +1115,10 @@ class RemoteStatus extends CommonGLPI
     private static function snapshot(array $login, array $machines): array
     {
         global $DB;
-        $list = [];
+        $list    = [];
+        $checked = RemoteCheck::rows(RemoteCheck::month());
         foreach ($machines as $m) {
-            $list[] = ['id' => $m['id'], 'name' => $m['name'], 'serial' => $m['serial'], 'control' => $m['control'], 'ident' => $m['ident'],
+            $list[] = ['checked' => isset($checked[$m['itemtype'] . '#' . $m['id']]), 'id' => $m['id'], 'name' => $m['name'], 'serial' => $m['serial'], 'control' => $m['control'], 'ident' => $m['ident'],
                 'type' => $m['type'], 'category' => $m['category'] ?? $m['type'], 'maker' => $m['maker'], 'status' => $m['status'], 'locked' => $m['locked'], 'base' => $m['base'],
                 'move' => $m['move'] === null ? '' : ($m['move']['status'] === 'waiting' ? 'waiting' : $m['move']['kind']),
                 'where' => $m['move'] === null ? ($m['transfer'] ? 'Em transferência' : '') : RemoteMove::where($m['move'])];
@@ -1140,6 +1150,7 @@ class RemoteStatus extends CommonGLPI
             'id' => (int) $login['entities_id'], 'name' => (string) $login['entity_name'], 'cie' => ltrim((string) $login['cie'], '0'),
             'active' => true, 'salt' => (string) $login['salt'], 'hash' => (string) $login['hash'],
             'iterations' => self::ITERATIONS, 'version' => (string) $login['version'],
+            'month' => RemoteCheck::month(), 'month_name' => RemoteCheck::monthName(RemoteCheck::month()),
             'emails' => self::parseEmails((string) $login['emails']), 'machines' => $list, 'requests' => $requests,
         ];
     }
@@ -1188,6 +1199,12 @@ class RemoteStatus extends CommonGLPI
             foreach ((array) ($pull['idents'] ?? []) as $batch) {
                 if (is_array($batch)) {
                     $result['received'] += RemoteIdent::ingest($batch) ? 1 : 0;
+                    $ack[] = (string) ($batch['uuid'] ?? '');
+                }
+            }
+            foreach ((array) ($pull['checks'] ?? []) as $batch) {
+                if (is_array($batch)) {
+                    RemoteCheck::ingest($batch);
                     $ack[] = (string) ($batch['uuid'] ?? '');
                 }
             }
@@ -1256,7 +1273,7 @@ class RemoteStatus extends CommonGLPI
             $m['category'] = $categories[$m['id']] ?? $m['type'];
             $byEntity[$m['entities_id']][] = $m;
         }
-        $admin = self::adminSnapshot();
+        $admin = self::adminSnapshot($machines);
         $sha   = hash('sha256', (string) json_encode($admin, JSON_INVALID_UTF8_SUBSTITUTE));
         if ($sha !== (string) (self::settings()['admin_sha'] ?? '')) {
             try {
