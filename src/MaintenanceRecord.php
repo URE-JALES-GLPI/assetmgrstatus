@@ -679,9 +679,11 @@ class MaintenanceRecord extends CommonDBTM
 
     // ---- Salva registros ----
 
-    public static function saveRecord(string $itemtype, int $items_id, string $status, string $reason, array $components, array $photos, int $users_id_tech = 0, ?string $expected_return_date = null, int $states_id = 0): bool
+    public static function saveRecord(string $itemtype, int $items_id, string $status, string $reason, array $components, array $photos, int $users_id_tech = 0, ?string $expected_return_date = null, int $states_id = 0, int $author_id = 0): bool
     {
         global $DB, $PLUGIN_ASSETMGRSTATUS_BYPASS_LOCK;
+        // $author_id: quem decidiu, quando a gravação acontece na tarefa automática (sem sessão)
+        $author_id = $author_id > 0 ? $author_id : (int) Session::getLoginUserID();
         // Bloqueia alteração se ativo estiver em transferência (exceto quando bypass ativo, ex: finalizar)
         if (empty($PLUGIN_ASSETMGRSTATUS_BYPASS_LOCK)) {
             // Verifica transfer_status diretamente (não depende de Transfer::isLocked para evitar loop)
@@ -696,7 +698,7 @@ class MaintenanceRecord extends CommonDBTM
         $old_reason     = $old_iter->count() > 0 ? $old_iter->current()['reason']     : null;
         $old_components = $old_iter->count() > 0 ? $old_iter->current()['components'] : null;
 
-        $row = ['am_status' => $status, 'reason' => $reason, 'expected_return_date' => $expected_return_date ?: null, 'components' => json_encode($components), 'users_id_tech' => $users_id_tech, 'users_id' => Session::getLoginUserID(), 'date_mod' => $now];
+        $row = ['am_status' => $status, 'reason' => $reason, 'expected_return_date' => $expected_return_date ?: null, 'components' => json_encode($components), 'users_id_tech' => $users_id_tech, 'users_id' => $author_id, 'date_mod' => $now];
         if ($old_iter->count() > 0) {
             $DB->update('glpi_plugin_assetmgrstatus_records', $row, ['itemtype' => $itemtype, 'items_id' => $items_id]);
         } else {
@@ -717,7 +719,7 @@ class MaintenanceRecord extends CommonDBTM
             'prev_components'    => $old_components,
             'is_undone'          => 0,
             'photos'             => json_encode($photos),
-            'users_id'           => Session::getLoginUserID(),
+            'users_id'           => $author_id,
             'date_creation'      => $now,
         ]);
         // $states_id: estado do GLPI mais específico que o do mapa (ex.: Aguardando peça)

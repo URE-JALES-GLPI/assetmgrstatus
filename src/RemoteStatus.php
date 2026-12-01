@@ -24,6 +24,8 @@ class RemoteStatus extends CommonGLPI
     public const REQUESTS = 'glpi_plugin_assetmgrstatus_remote_requests';
     public const LOGS     = 'glpi_plugin_assetmgrstatus_remote_logs';
 
+    public const ADMINS   = 'glpi_plugin_assetmgrstatus_remote_admins';
+
     public const ITERATIONS    = 20000;
     private const PUSH_SECONDS = 300;
     private const TIME_BUDGET  = 45;
@@ -151,6 +153,7 @@ class RemoteStatus extends CommonGLPI
     {
         global $DB;
         $DB->update(self::LOGINS, ['pushed_sha' => ''], ['id' => ['>', 0]]);
+        self::store(['admin_sha' => '']);
     }
 
     /** @return array<string, string> Status da planilha => status do plugin. */
@@ -298,6 +301,195 @@ class RemoteStatus extends CommonGLPI
     public static function hash(string $password, string $salt): string
     {
         return hash_pbkdf2('sha256', $password, $salt, self::ITERATIONS, 64);
+    }
+
+    // ---- Acesso da URE na página ----
+
+    /**
+     * Permissões do usuário lidas agora do banco, sem sessão: ativo e com ADMIN e Editar no mesmo
+     * perfil. É o que vale para decisões que chegam da página.
+     */
+    public static function userCanManage(int $userId): bool
+    {
+        global $DB;
+        $user = $DB->request(['SELECT' => ['id'], 'FROM' => 'glpi_users',
+            'WHERE' => ['id' => $userId, 'is_active' => 1, 'is_deleted' => 0], 'LIMIT' => 1])->current();
+        if ($userId <= 0 || !is_array($user)) {
+            return false;
+        }
+        foreach ($DB->request(['SELECT' => ['profiles_id'], 'FROM' => 'glpi_profiles_users', 'WHERE' => ['users_id' => $userId]]) as $link) {
+            $rights = [];
+            foreach ($DB->request(['SELECT' => ['name', 'rights'], 'FROM' => 'glpi_profilerights', 'WHERE' => [
+                'profiles_id' => (int) $link['profiles_id'], 'name' => ['plugin_assetmgrstatus_admin', MaintenanceRecord::RIGHT_VIEW],
+            ]]) as $row) {
+                $rights[(string) $row['name']] = (int) $row['rights'];
+            }
+            if ((($rights['plugin_assetmgrstatus_admin'] ?? 0) & READ) && (($rights[MaintenanceRecord::RIGHT_VIEW] ?? 0) & UPDATE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static function admin(int $userId): ?array
+    {
+        global $DB;
+        $row = $DB->request(['FROM' => self::ADMINS, 'WHERE' => ['users_id' => $userId], 'LIMIT' => 1])->current();
+        return is_array($row) ? $row : null;
+    }
+
+    /** Cada pessoa cria ou troca só o próprio acesso. */
+    public static function saveOwnAdmin(string $login, string $name, string $password): void
+    {
+        global $DB;
+        $userId = (int) Session::getLoginUserID();
+        if ($userId <= 0 || !self::canManage()) {
+            throw new RuntimeException('Sem permissão para aprovar pedidos das escolas.');
+        }
+        $password = trim($password);
+        $login    = mb_strtolower(trim($login));
+        if (mb_strlen($password) < 12 || mb_strlen($password) > 100) {
+            throw new RuntimeException('A senha de administrador precisa ter de 12 a 100 caracteres: ela aprova mudanças pela internet.');
+        }
+        if ($login === '') {
+            throw new RuntimeException('Seu usuário do GLPI não tem login.');
+        }
+        $salt   = bin2hex(random_bytes(16));
+        $values = ['login' => $login, 'name' => self::text($name, 255), 'salt' => $salt, 'hash' => self::hash($password, $salt),
+            'version' => bin2hex(random_bytes(8)), 'date_mod' => date('Y-m-d H:i:s')];
+        if (self::admin($userId) !== null) {
+            $DB->update(self::ADMINS, $values, ['users_id' => $userId]);
+        } else {
+            $DB->insert(self::ADMINS, $values + ['users_id' => $userId]);
+        }
+        self::log('login', 'Acesso de administrador na página: senha definida por ' . $login);
+    }
+
+    public static function removeAdmin(int $userId): void
+    {
+        global $DB;
+        $DB->delete(self::ADMINS, ['users_id' => $userId]);
+        self::log('login', 'Acesso de administrador na página removido (usuário #' . $userId . ')');
+    }
+
+    /** Decisão tomada na página. Permissão conferida aqui, nunca lá. Repetida não faz nada. */
+    private static function ingestDecision(array $d): void
+    {
+        global $DB;
+        foreach (['uuid', 'request'] as $key) {
+            if (!is_string($d[$key] ?? null) || !preg_match('/^[a-f0-9]{32}$/D', $d[$key])) {
+                return;
+            }
+        }
+        if (self::exists(self::LOGS, $d['uuid'])) {
+            return;
+        }
+        $userId  = (int) ($d['user'] ?? 0);
+        $admin   = self::admin($userId);
+        $request = $DB->request(['FROM' => self::REQUESTS, 'WHERE' => ['uuid' => $d['request']], 'LIMIT' => 1])->current();
+        $approve = ($d['approve'] ?? null) === true;
+        $note    = self::text($d['note'] ?? '', 300);
+        $who     = ($admin['login'] ?? ('usuário #' . $userId)) . ' pela página: ';
+        if ($admin === null || !is_array($request) || (string) $admin['version'] !== ($d['version'] ?? null)) {
+            self::log('login', $who . 'decisão descartada, acesso ou pedido não vale mais', $d['uuid']);
+            return;
+        }
+        if (!$approve && $note === '') {
+            self::log('login', $who . 'recusa sem motivo descartada', $d['uuid']);
+            return;
+        }
+        $result = '';
+        try {
+            $result = self::STATES[self::decide((int) $request['id'], $approve, $note, $userId)];
+        } catch (RuntimeException $e) {
+            $result = $e->getMessage();
+        }
+        self::log('login', $who . 'pedido #' . $request['id'] . ': ' . $result, $d['uuid']);
+    }
+
+    /** O que o administrador vê na página. Sem nenhum acesso criado, nada vai para o Google. */
+    private static function adminSnapshot(): array
+    {
+        global $DB;
+        $admins = [];
+        foreach ($DB->request(['FROM' => self::ADMINS]) as $a) {
+            if (self::userCanManage((int) $a['users_id'])) {
+                $admins[] = ['id' => (int) $a['users_id'], 'login' => (string) $a['login'], 'name' => (string) $a['name'], 'salt' => (string) $a['salt'],
+                    'hash' => (string) $a['hash'], 'version' => (string) $a['version'], 'iterations' => self::ITERATIONS];
+            }
+        }
+        $requests = [];
+        if ($admins !== []) {
+            $schools = self::names('glpi_entities');
+            $map     = self::statusMap();
+            foreach ([['pending', 1000], [['applied', 'rejected', 'conflict', 'invalid'], 60]] as [$state, $limit]) {
+                foreach ($DB->request(['FROM' => self::REQUESTS, 'WHERE' => ['state' => $state], 'ORDER' => ['id DESC'], 'LIMIT' => $limit]) as $r) {
+                    $requests[] = ['uuid' => (string) $r['uuid'], 'number' => (int) $r['id'], 'school' => $schools[(int) $r['entities_id']] ?? '',
+                        'name' => (string) $r['item_name'], 'from' => (string) $r['status_from'], 'status' => (string) $r['status_to'],
+                        'plugin' => MaintenanceRecord::getStatusLabel($map[$r['status_to']] ?? ''), 'reason' => (string) $r['reason'],
+                        'by' => (string) $r['requester'], 'via' => (string) $r['via'], 'state' => (string) $r['state'], 'note' => (string) $r['note'],
+                        'at' => (string) $r['date_request']];
+                }
+            }
+        }
+        return ['admins' => $admins, 'requests' => $requests];
+    }
+
+    // ---- Tralla ----
+
+    /** Tipo do inventário, ou null (ex.: Computadores nativos do GLPI, que o plugin não controla). */
+    private static function assetRow(string $itemtype, int $itemsId): ?array
+    {
+        global $DB;
+        foreach (array_keys(MaintenanceRecord::getAssetTypes()) as $type) {
+            if (self::itemtype($type) === $itemtype) {
+                $row = $DB->request(['SELECT' => ['id', 'states_id'], 'FROM' => 'glpi_assets_assets', 'WHERE' => ['id' => $itemsId, 'is_deleted' => 0], 'LIMIT' => 1])->current();
+                if (!is_array($row)) {
+                    return null;
+                }
+                $record = $DB->request(['FROM' => 'glpi_plugin_assetmgrstatus_records', 'WHERE' => ['itemtype' => $itemtype, 'items_id' => $itemsId], 'LIMIT' => 1])->current();
+                return $row + ['record' => is_array($record) ? $record : null];
+            }
+        }
+        return null;
+    }
+
+    /** Muda o status pelas regras do plugin a partir do Tralla. null = não é um ativo do inventário. */
+    public static function applyFromTralla(string $itemtype, int $itemsId, string $status, string $reason, int $stateId = 0): ?bool
+    {
+        $asset = self::assetRow($itemtype, $itemsId);
+        if ($asset === null || !isset(MaintenanceRecord::getStatusOptions()[$status])) {
+            return null;
+        }
+        $record = $asset['record'];
+        $state  = $stateId > 0 ? $stateId : (MaintenanceRecord::GLPI_STATE_MAP[$status] ?? 0);
+        if (($record['am_status'] ?? '') === $status && (int) $asset['states_id'] === $state) {
+            return true;
+        }
+        $components = json_decode((string) ($record['components'] ?? ''), true);
+        return MaintenanceRecord::saveRecord($itemtype, $itemsId, $status, $reason, is_array($components) ? $components : [], [],
+            (int) ($record['users_id_tech'] ?? 0),
+            $status === MaintenanceRecord::STATUS_MANUTENCAO ? ($record['expected_return_date'] ?? null) : null, $stateId);
+    }
+
+    /** Status atual e pedido da escola esperando, para o card do Tralla. */
+    public static function assetInfo(string $itemtype, int $itemsId): ?array
+    {
+        global $DB, $CFG_GLPI;
+        $asset = self::assetRow($itemtype, $itemsId);
+        if ($asset === null) {
+            return null;
+        }
+        $state = $DB->request(['SELECT' => ['name'], 'FROM' => 'glpi_states', 'WHERE' => ['id' => (int) $asset['states_id']], 'LIMIT' => 1])->current();
+        $r     = $DB->request(['FROM' => self::REQUESTS, 'WHERE' => ['itemtype' => $itemtype, 'items_id' => $itemsId, 'state' => 'pending'], 'LIMIT' => 1])->current();
+        return [
+            'state'  => is_array($state) ? (string) $state['name'] : '',
+            'status' => MaintenanceRecord::getStatusLabel((string) ($asset['record']['am_status'] ?? MaintenanceRecord::STATUS_ESTOQUE)),
+            'locked' => ($asset['record']['transfer_status'] ?? '') === 'transferido',
+            'request' => is_array($r) ? ['id' => (int) $r['id'], 'status' => (string) $r['status_to'], 'reason' => (string) $r['reason'],
+                'by' => (string) $r['requester'], 'at' => date('d/m/Y H:i', strtotime((string) $r['date_request'])),
+                'url' => self::canManage() ? (string) ($CFG_GLPI['root_doc'] ?? '') . '/plugins/assetmgrstatus/front/remote.php' : ''] : null,
+        ];
     }
 
     // ---- Máquinas ----
@@ -506,10 +698,11 @@ class RemoteStatus extends CommonGLPI
     }
 
     /** Aprova e aplica pelas regras do plugin, ou recusa. Devolve o estado final do pedido. */
-    public static function decide(int $id, bool $approve, string $note = ''): string
+    public static function decide(int $id, bool $approve, string $note = '', int $userId = 0): string
     {
         global $DB;
-        if (!self::canManage()) {
+        // Com $userId, a decisão veio da página: vale a permissão desse usuário, lida do banco.
+        if (!($userId > 0 ? self::userCanManage($userId) : self::canManage())) {
             throw new RuntimeException('Sem permissão para decidir pedidos das escolas.');
         }
         $request = $DB->request(['FROM' => self::REQUESTS, 'WHERE' => ['id' => $id], 'LIMIT' => 1])->current();
@@ -522,7 +715,7 @@ class RemoteStatus extends CommonGLPI
             // Só quem tirar o pedido de "pending" continua: duplo clique não aplica duas vezes.
             $DB->update(self::REQUESTS, [
                 'state' => $state, 'note' => self::text($note, 500),
-                'users_id' => (int) Session::getLoginUserID(), 'date_decision' => date('Y-m-d H:i:s'),
+                'users_id' => $userId > 0 ? $userId : (int) Session::getLoginUserID(), 'date_decision' => date('Y-m-d H:i:s'),
             ], ['id' => $id, 'state' => 'pending']);
             $affected = method_exists($DB, 'getAffectedRows') ? $DB->getAffectedRows() : $DB->affectedRows();
             if ((int) $affected !== 1) {
@@ -531,7 +724,7 @@ class RemoteStatus extends CommonGLPI
             if ($approve) {
                 $machine = self::machine((int) $request['items_id']);
                 $problem = self::problem($machine, (int) $request['entities_id'], (string) $request['base']);
-                if ($problem === null && !self::apply($request, $machine, $note)) {
+                if ($problem === null && !self::apply($request, $machine, $note, $userId)) {
                     $problem = ['invalid', 'O plugin não aceitou a mudança (máquina em transferência).'];
                 }
                 if ($problem !== null) {
@@ -547,7 +740,7 @@ class RemoteStatus extends CommonGLPI
         }
     }
 
-    private static function apply(array $request, array $machine, string $note): bool
+    private static function apply(array $request, array $machine, string $note, int $userId): bool
     {
         $record = $machine['record'];
         $sheet  = (string) $request['status_to'];
@@ -577,7 +770,8 @@ class RemoteStatus extends CommonGLPI
             [],
             (int) ($record['users_id_tech'] ?? 0),
             $status === MaintenanceRecord::STATUS_MANUTENCAO ? ($record['expected_return_date'] ?? null) : null,
-            $stateId
+            $stateId,
+            $userId
         );
     }
 
@@ -688,6 +882,12 @@ class RemoteStatus extends CommonGLPI
                     $ack[] = (string) ($change['uuid'] ?? '');
                 }
             }
+            foreach ((array) ($pull['decisions'] ?? []) as $decision) {
+                if (is_array($decision)) {
+                    self::ingestDecision($decision);
+                    $ack[] = (string) ($decision['uuid'] ?? '');
+                }
+            }
             foreach ((array) ($pull['events'] ?? []) as $event) {
                 $uuid = is_array($event) && is_string($event['uuid'] ?? null) ? $event['uuid'] : '';
                 if (preg_match('/^[a-f0-9]{32}$/D', $uuid)) {
@@ -735,6 +935,19 @@ class RemoteStatus extends CommonGLPI
         $byEntity = [];
         foreach (self::machines([]) as $m) {
             $byEntity[$m['entities_id']][] = $m;
+        }
+        $admin = self::adminSnapshot();
+        $sha   = hash('sha256', (string) json_encode($admin, JSON_INVALID_UTF8_SUBSTITUTE));
+        if ($sha !== (string) (self::settings()['admin_sha'] ?? '')) {
+            try {
+                self::call('push_admin', ['data' => $admin]);
+                self::store(['admin_sha' => $sha]);
+            } catch (RuntimeException $e) {
+                // Script ainda na versão antiga: as escolas continuam sincronizando.
+                if (!str_contains($e->getMessage(), 'Ação desconhecida')) {
+                    throw $e;
+                }
+            }
         }
         foreach (self::logins() as $entityId => $login) {
             if ((int) $login['id'] === 0) {

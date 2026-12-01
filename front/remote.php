@@ -82,6 +82,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 throw new RuntimeException('As duas senhas digitadas são diferentes.');
             }
             $flash(RemoteStatus::setPasswordForAll($password) . ' login(s) com a senha nova. Clique em Sincronizar agora para valer já na página.');
+        } elseif ($action === 'admin_save') {
+            $tab = 'logins';
+            if (trim((string) ($_POST['password'] ?? '')) !== trim((string) ($_POST['password2'] ?? ''))) {
+                throw new RuntimeException('As duas senhas digitadas são diferentes.');
+            }
+            $me = new User();
+            $me->getFromDB((int) Session::getLoginUserID());
+            RemoteStatus::saveOwnAdmin((string) ($me->fields['name'] ?? ''), getUserName((int) Session::getLoginUserID()), (string) $_POST['password']);
+            $flash('Acesso de administrador salvo. A página recebe na próxima sincronização.');
+        } elseif ($action === 'admin_remove') {
+            $tab = 'logins';
+            RemoteStatus::removeAdmin((int) ($_POST['users_id'] ?? 0));
+            $flash('Acesso de administrador removido.');
         } elseif ($action === 'create_all') {
             $tab = 'logins';
             foreach (RemoteStatus::logins() as $entity => $login) {
@@ -253,6 +266,20 @@ $form     = static function (string $action, string $class = '', string $extra =
         </table></div>
     </div>
     <?php endif; ?>
+    <div class="amr-box">
+        <h3>Aprovar pela página (acesso da URE)</h3>
+        <p class="amr-muted">Crie a sua senha de administrador para ver e aprovar pedidos de todas as escolas no link da página, em "Sou da URE". O login é o seu usuário do GLPI. Use uma senha só para isso: a página fica na internet.</p>
+        <?= $form('admin_save', 'amr-bar') ?>
+            <input class="form-control" style="max-width:260px" type="password" name="password" minlength="12" maxlength="100" required autocomplete="new-password" placeholder="Senha (mínimo 12)" aria-label="Senha de administrador">
+            <input class="form-control" style="max-width:260px" type="password" name="password2" minlength="12" maxlength="100" required autocomplete="new-password" placeholder="Repita a senha" aria-label="Repita a senha de administrador">
+            <button class="btn btn-outline-primary"><i class="ti ti-user-shield"></i>&nbsp;<?= RemoteStatus::admin((int) Session::getLoginUserID()) ? 'Trocar minha senha' : 'Criar meu acesso' ?></button>
+        </form>
+        <?php foreach ($DB->request(['FROM' => RemoteStatus::ADMINS, 'ORDER' => ['login ASC']]) as $a): ?>
+        <?= $form('admin_remove', 'amr-bar') ?><input type="hidden" name="users_id" value="<?= (int) $a['users_id'] ?>">
+            <span><b><?= $h($a['login']) ?></b> · <?= $h($a['name']) ?><?= RemoteStatus::userCanManage((int) $a['users_id']) ? '' : ' · sem permissão, não entra' ?></span>
+            <button class="btn btn-sm btn-outline-danger">Remover acesso</button></form>
+        <?php endforeach; ?>
+    </div>
     <div class="amr-box">
         <h3>Login de cada escola</h3>
         <p class="amr-muted">A escola entra com CIE e senha ou com uma conta Google cujo e-mail esteja na lista dela. Mudar senha, CIE ou e-mails derruba quem estiver conectado.</p>

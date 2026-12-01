@@ -338,6 +338,16 @@ function plugin_assetmgrstatus_schema(): bool
             UNIQUE KEY `uuid` (`uuid`),
             KEY `date_creation` (`date_creation`)",
     ];
+    $remote['admins'] = "
+            `users_id`   INT {$sign}  NOT NULL DEFAULT '0',
+            `login`      VARCHAR(255) NOT NULL DEFAULT '',
+            `name`       VARCHAR(255) NOT NULL DEFAULT '',
+            `salt`       VARCHAR(64)  NOT NULL DEFAULT '',
+            `hash`       VARCHAR(128) NOT NULL DEFAULT '',
+            `version`    VARCHAR(16)  NOT NULL DEFAULT '',
+            `date_mod`   TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `users_id` (`users_id`)";
     foreach ($remote as $name => $columns) {
         $table = 'glpi_plugin_assetmgrstatus_remote_' . $name;
         if (!$DB->tableExists($table)) {
@@ -345,6 +355,9 @@ function plugin_assetmgrstatus_schema(): bool
                 ENGINE=InnoDB DEFAULT CHARSET={$charset} COLLATE={$collation}");
         }
     }
+    plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_settings', [
+        'admin_sha' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `admin_sha` VARCHAR(64) NOT NULL DEFAULT ''",
+    ]);
 
     return true;
 }
@@ -435,6 +448,7 @@ function plugin_assetmgrstatus_uninstall(): bool
         'glpi_plugin_assetmgrstatus_remote_logins',
         'glpi_plugin_assetmgrstatus_remote_requests',
         'glpi_plugin_assetmgrstatus_remote_logs',
+        'glpi_plugin_assetmgrstatus_remote_admins',
     ] as $table) {
         if ($DB->tableExists($table)) {
             $DB->doQuery("DROP TABLE `{$table}`");

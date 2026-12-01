@@ -79,10 +79,38 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
       <label class="field"><span>CIE da escola</span><input id="fCie" inputmode="numeric" autocomplete="username" maxlength="10" required></label>
       <label class="field"><span>Senha da escola</span><input id="fPass" type="password" autocomplete="current-password" maxlength="100" required></label>
       <button class="btn" id="loginBtn">Entrar</button>
+      <p style="text-align:center;margin:16px 0 0"><button type="button" class="btn ghost" id="goAdm">Sou da URE</button></p>
       <div id="google" hidden><div class="or">ou</div><div id="gbtn"></div></div>
+    </form>
+    <form id="admForm" hidden>
+      <p class="msg" id="admMsg" role="alert" hidden></p>
+      <label class="field"><span>Usuário do GLPI</span><input id="aUser" autocomplete="username" maxlength="255" required></label>
+      <label class="field"><span>Senha de administrador</span><input id="aPass" type="password" autocomplete="current-password" maxlength="100" required></label>
+      <button class="btn" id="admBtn">Entrar</button>
+      <p style="text-align:center;margin:16px 0 0"><button type="button" class="btn ghost" id="goSchool">Sou da escola</button></p>
     </form>
   </div>
 </section>
+
+<section id="adm" hidden>
+  <div class="top"><div class="wrap">
+    <div class="bar"><div><h1>Pedidos das escolas</h1><small id="aWho"></small></div><button class="btn ghost" id="aExit">Sair</button></div>
+    <div class="tabs" role="tablist"><button role="tab" id="aTabP" aria-selected="true">Aguardando</button><button role="tab" id="aTabD" aria-selected="false">Decididos</button></div>
+  </div></div>
+  <main>
+    <p class="msg" id="aMsg" role="status" hidden></p>
+    <div class="filters"><input id="aSearch" type="search" placeholder="Escola, máquina ou pessoa" aria-label="Buscar pedido"><button class="btn ghost" id="aAll" type="button">Marcar todos</button></div>
+    <div id="aList"></div>
+  </main>
+  <div class="action" id="aAction" hidden><div class="wrap" style="flex-wrap:wrap"><span id="aCount"></span><button class="btn ghost" id="aNo">Recusar</button><button class="btn" id="aYes">Aprovar</button></div></div>
+</section>
+
+<dialog id="aDlg" aria-labelledby="aTitle"><form id="aForm">
+  <h2 id="aTitle"></h2><p class="note" id="aSub"></p>
+  <label class="field"><span id="aNoteLabel"></span><textarea id="aNote" rows="3" maxlength="300"></textarea></label>
+  <p class="msg" id="aDlgMsg" role="alert" hidden></p>
+  <div class="two"><button type="button" class="btn ghost" id="aCancel">Cancelar</button><button class="btn" id="aSend"></button></div>
+</form></dialog>
 
 <section id="panel" hidden>
   <div class="top"><div class="wrap">
@@ -177,7 +205,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   }
 
   async function refresh() {
-    if (document.hidden || $('dlg').open || $('pdlg').open || !token) { return; }
+    if (document.hidden || $('dlg').open || $('pdlg').open || !token || !data) { return; }
     try { update(await call({ action: 'list', token: token, auto: true })); } catch (e) { if (e.expired) { leave(e.message); } }
   }
 
@@ -351,9 +379,112 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     document.head.append(s);
   }
 
+  // ---------------- acesso da URE
+  var A = null, aTab = 'P', aSel = {}, aApprove = true;
+  STATES.approving = ['Aprovando…', 't-ok']; STATES.rejecting = ['Recusando…', 't-bad'];
+  function aStore(v) { try { v ? sessionStorage.setItem('amsA', v) : sessionStorage.removeItem('amsA'); } catch (e) { /* pede login de novo */ } }
+  function mode(adm) { $('loginForm').hidden = adm; $('admForm').hidden = !adm; say($('loginMsg'), ''); say($('admMsg'), ''); }
+  function aLeave(text) {
+    token = ''; A = null; aSel = {}; aStore(''); clearInterval(idle); $('aPass').value = '';
+    if ($('aDlg').open) { $('aDlg').close(); }
+    $('adm').hidden = true; $('enter').hidden = false; mode(true); say($('admMsg'), text, 'info');
+  }
+  function aEnter(answer) {
+    if (answer.token) { token = answer.token; aStore(token); }
+    $('aPass').value = ''; say($('aMsg'), '');
+    aUpdate(answer); $('enter').hidden = true; $('adm').hidden = false;
+    clearInterval(idle); idle = setInterval(aRefresh, 60000);
+  }
+  async function aRefresh() {
+    if (document.hidden || $('aDlg').open || !A || !token) { return; }
+    try { aUpdate(await call({ action: 'admin_list', token: token, auto: true })); } catch (e) { if (e.expired) { aLeave(e.message); } }
+  }
+  function aUpdate(answer) {
+    A = answer; $('aWho').textContent = A.name;
+    var open = {};
+    A.requests.forEach(function (r) { open[r.uuid] = r.state === 'pending'; });
+    Object.keys(aSel).forEach(function (u) { if (!open[u]) { delete aSel[u]; } });
+    aRender();
+  }
+  function aRows() {
+    var words = plain($('aSearch').value).split(/\s+/).filter(Boolean), waiting = ['pending', 'approving', 'rejecting'];
+    return A.requests.filter(function (r) {
+      var text = plain([r.school, r.name, r.by, r.status, r.reason, r.number].join(' '));
+      return (waiting.indexOf(r.state) >= 0) === (aTab === 'P') && words.every(function (w) { return text.indexOf(w) >= 0; });
+    });
+  }
+  function aRender() {
+    var rows = aRows(), n = A.requests.filter(function (r) { return r.state === 'pending'; }).length;
+    $('aTabP').textContent = 'Aguardando' + (n ? ' (' + n + ')' : '');
+    $('aTabP').setAttribute('aria-selected', aTab === 'P'); $('aTabD').setAttribute('aria-selected', aTab === 'D');
+    $('aAll').hidden = aTab !== 'P';
+    var nodes = rows.map(function (r) {
+      var box = el(r.state === 'pending' ? 'label' : 'div', 'req'), row = el('div', 'row'), left = el('div'), state = STATES[r.state] || [r.state, ''];
+      box.style.display = 'block';
+      left.append(el('b', '', r.name || 'Máquina'), el('div', 'sub', r.school + ' · pedido #' + r.number));
+      if (r.state === 'pending') {
+        var c = el('input'); c.type = 'checkbox'; c.checked = !!aSel[r.uuid]; c.style.cssText = 'width:24px;height:24px;flex:none;accent-color:var(--pri)';
+        c.setAttribute('aria-label', 'Selecionar pedido ' + r.number);
+        c.onchange = function () { if (c.checked) { aSel[r.uuid] = true; } else { delete aSel[r.uuid]; } aBar(); };
+        row.append(left, c);
+      } else { row.append(left, el('span', 'pill ' + state[1], state[0])); }
+      box.append(row, el('p', '', r.from + ' → ' + r.status + ' (no plugin: ' + r.plugin + ')'), el('p', '', r.reason));
+      if (r.note) { box.append(el('p', 'msg info', r.note)); }
+      box.append(el('div', 'note', r.by + ' · ' + r.via + ' · ' + date(r.at)));
+      return box;
+    });
+    $('aList').replaceChildren.apply($('aList'), nodes.length ? nodes : [el('div', 'empty', aTab === 'P' ? 'Nenhum pedido esperando.' : 'Nada decidido ainda.')]);
+    aBar();
+  }
+  function aBar() { var n = Object.keys(aSel).length; $('aAction').hidden = !n || aTab !== 'P'; $('aCount').textContent = n + (n === 1 ? ' pedido' : ' pedidos'); }
+  function aAsk(approve) {
+    var n = Object.keys(aSel).length;
+    if (n > 50) { say($('aMsg'), 'Escolha até 50 pedidos por vez.'); window.scrollTo(0, 0); return; }
+    aApprove = approve; say($('aDlgMsg'), ''); $('aNote').value = '';
+    $('aTitle').textContent = (approve ? 'Aprovar ' : 'Recusar ') + n + (n === 1 ? ' pedido' : ' pedidos');
+    $('aSub').textContent = approve ? 'O GLPI aplica o novo status em cerca de um minuto, no seu nome.' : 'A máquina continua como está e a escola vê o motivo.';
+    $('aNoteLabel').textContent = approve ? 'Observação para a escola (opcional)' : 'Motivo da recusa';
+    $('aNote').required = !approve; $('aSend').textContent = approve ? 'Aprovar' : 'Recusar'; $('aDlg').showModal();
+  }
+  $('goAdm').onclick = function () { mode(true); };
+  $('goSchool').onclick = function () { mode(false); };
+  $('admForm').onsubmit = async function (e) {
+    e.preventDefault(); $('admBtn').disabled = true; $('admBtn').textContent = 'Entrando…'; say($('admMsg'), '');
+    try { aEnter(await call({ action: 'admin_login', login: $('aUser').value, password: $('aPass').value })); } catch (error) { say($('admMsg'), error.message); }
+    $('admBtn').disabled = false; $('admBtn').textContent = 'Entrar';
+  };
+  $('aForm').onsubmit = async function (e) {
+    e.preventDefault(); $('aSend').disabled = $('aCancel').disabled = true; say($('aDlgMsg'), '');
+    try {
+      var answer = await call({ action: 'admin_decide', token: token, approve: aApprove, note: $('aNote').value, requests: Object.keys(aSel) });
+      $('aDlg').close(); aSel = {}; aUpdate(answer);
+      say($('aMsg'), answer.done + (answer.done === 1 ? ' decisão enviada' : ' decisões enviadas') + ' ao GLPI.' + (answer.skipped ? ' ' + answer.skipped + ' já tinha decisão.' : ''), 'ok'); window.scrollTo(0, 0);
+    } catch (error) { if (error.expired) { aLeave(error.message); } else { say($('aDlgMsg'), error.message); } }
+    $('aSend').disabled = $('aCancel').disabled = false;
+  };
+  $('aDlg').oncancel = function (e) { if ($('aSend').disabled) { e.preventDefault(); } };
+  $('aCancel').onclick = function () { $('aDlg').close(); };
+  $('aYes').onclick = function () { aAsk(true); };
+  $('aNo').onclick = function () { aAsk(false); };
+  $('aTabP').onclick = function () { aTab = 'P'; aRender(); };
+  $('aTabD').onclick = function () { aTab = 'D'; aRender(); };
+  $('aSearch').oninput = aRender;
+  $('aAll').onclick = function () {
+    var rows = aRows().filter(function (r) { return r.state === 'pending'; }).slice(0, 50), all = rows.every(function (r) { return aSel[r.uuid]; });
+    aSel = {}; if (!all) { rows.forEach(function (r) { aSel[r.uuid] = true; }); } aRender();
+  };
+  $('aExit').onclick = function () { var t = token; aLeave(''); call({ action: 'logout', token: t }).catch(function () {}); };
+  document.addEventListener('visibilitychange', aRefresh);
+
   (async function () {
     if (!inScript && !/^https:\/\/script\.google\.com\/.+\/exec$/.test(SCRIPT_URL)) {
       say($('loginMsg'), 'A página ainda não foi ligada ao Apps Script.', 'info'); $('loginBtn').disabled = true; return;
+    }
+    var adm = '';
+    try { adm = sessionStorage.getItem('amsA') || ''; } catch (e) { adm = ''; }
+    if (adm) {
+      token = adm;
+      try { aEnter(await call({ action: 'admin_list', token: adm })); return; } catch (e) { aLeave(e.expired ? e.message : ''); }
     }
     try { token = sessionStorage.getItem('ams') || ''; } catch (e) { token = ''; }
     if (token) {

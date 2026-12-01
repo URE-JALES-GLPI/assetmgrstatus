@@ -70,7 +70,7 @@ namespace {
                     throw new RuntimeException('Duplicate entry');
                 }
             }
-            $this->t[$t][] = $v + ['pushed_sha' => '', 'id' => count($this->t[$t] ?? []) + 1];
+            $this->t[$t][] = $v + ['pushed_sha' => '', 'transfer_status' => null, 'id' => count($this->t[$t] ?? []) + 1];
             return true;
         }
         public function update(string $t, array $v, array $w): bool
@@ -84,6 +84,7 @@ namespace {
             }
             return true;
         }
+        public function delete(string $t, array $w): bool { $this->t[$t] = array_values(array_filter($this->t[$t] ?? [], fn ($r) => !$this->match($r, $w))); return true; }
         public function getAffectedRows(): int { return $this->affected; }
         public function beginTransaction(): void { $this->saved = $this->t; }
         public function commit(): void { $this->saved = null; }
@@ -163,11 +164,15 @@ namespace Test {
     $ok($l[0]['cie'] === '27054' && $l[0]['emails'] === 'um@educacao.sp.gov.br' && $l[0]['version'] !== $before[0]['version'], 'senha única mantém CIE e e-mails e derruba sessões');
 
     // Apps Script de mentira
-    $box = ['changes' => [], 'events' => [], 'passwords' => []];
+    $box = ['changes' => [], 'events' => [], 'passwords' => [], 'decisions' => []];
+    $adminData = null;
     $pushed = [];
     $fail = null;
     $calls = [];
-    R::$transport = function (array $b) use (&$box, &$pushed, &$fail, &$calls): array {
+    R::$transport = function (array $b) use (&$box, &$pushed, &$fail, &$calls, &$adminData): array {
+        if ($b['action'] === 'push_admin') {
+            $adminData = $b['data'];
+        }
         $calls[] = $b['action'];
         if ($b['secret'] !== 'segredo') {
             return ['ok' => false, 'error' => 'Segredo inválido.'];
@@ -179,7 +184,7 @@ namespace Test {
             $pushed[$b['entity']['id']] = $b['entity'];
         }
         if ($b['action'] === 'ack') {
-            foreach (['changes', 'events', 'passwords'] as $k) {
+            foreach (['changes', 'events', 'passwords', 'decisions'] as $k) {
                 $box[$k] = array_values(array_filter($box[$k], fn ($c) => !in_array($c['uuid'], $b['uuids'], true)));
             }
         }
@@ -283,6 +288,70 @@ namespace Test {
     $ok(R::decide($get($c['uuid'])['id'], false, 'conferir antes') === 'rejected' && count($DB->t[$REC]) === $records, 'recusar não muda a máquina');
     R::sync(true);
     $ok(in_array('conferir antes', array_column($pushed[1]['requests'], 'note'), true), 'motivo da recusa volta para a escola');
+
+    // Acesso da URE
+    $DB->t['glpi_users'] = [['id' => 7, 'is_active' => 1, 'is_deleted' => 0], ['id' => 8, 'is_active' => 1, 'is_deleted' => 0], ['id' => 9, 'is_active' => 1, 'is_deleted' => 0]];
+    $DB->t['glpi_profiles_users'] = [['users_id' => 7, 'profiles_id' => 4], ['users_id' => 8, 'profiles_id' => 5], ['users_id' => 8, 'profiles_id' => 6]];
+    $DB->t['glpi_profilerights'] = [
+        ['profiles_id' => 4, 'name' => 'plugin_assetmgrstatus_admin', 'rights' => 1], ['profiles_id' => 4, 'name' => 'plugin_assetmgrstatus', 'rights' => 3],
+        ['profiles_id' => 5, 'name' => 'plugin_assetmgrstatus_admin', 'rights' => 1], ['profiles_id' => 6, 'name' => 'plugin_assetmgrstatus', 'rights' => 3]];
+    $ok(R::userCanManage(7) && !R::userCanManage(8) && !R::userCanManage(9) && !R::userCanManage(0), 'permissão da URE lida do banco, no mesmo perfil');
+    R::sync(true);
+    $ok($adminData === null || $adminData['requests'] === [], 'sem acesso criado, nenhum pedido vai para a página da URE');
+    $ok($fails(fn () => R::saveOwnAdmin('leo', 'Leo', 'curta-11-ch')) !== '', 'senha da URE exige 12 caracteres');
+    \Session::$rights = false;
+    $ok($fails(fn () => R::saveOwnAdmin('leo', 'Leo', 'senha-bem-grande')) !== '', 'sem permissão não cria acesso da URE');
+    \Session::$rights = true;
+    R::saveOwnAdmin('Leo', 'Leo', 'senha-bem-grande');
+    $DB->insert(R::ADMINS, ['users_id' => 8, 'login' => 'oito', 'name' => '', 'salt' => 'x', 'hash' => 'x', 'version' => 'v8']);
+    $c = $mk(1, 16, 'Danificado', ['base' => $base(16)]);
+    R::ingest($c);
+    R::sync(true);
+    $ok(array_column($adminData['admins'], 'login') === ['leo'] && $adminData['admins'][0]['hash'] !== 'senha-bem-grande', 'só vai para a página quem tem permissão');
+    $ok($adminData['requests'][0]['uuid'] === $c['uuid'] && $adminData['requests'][0]['school'] === 'EE Um', 'URE recebe o pedido com a escola');
+    $ver = R::admin(7)['version'];
+    $dec = static fn (array $x): array => $x + ['uuid' => bin2hex(random_bytes(16)), 'request' => $c['uuid'], 'approve' => true, 'note' => '', 'user' => 7, 'version' => $ver];
+    \Session::$user = 0;
+    foreach (['usuário sem permissão' => ['user' => 8, 'version' => 'v8'], 'usuário sem acesso' => ['user' => 9], 'senha já trocada' => ['version' => 'velha'],
+        'pedido inexistente' => ['request' => bin2hex(random_bytes(16))], 'recusa sem motivo' => ['approve' => false], 'malformada' => ['uuid' => 'x']] as $label => $x) {
+        $box['decisions'] = [$dec($x)];
+        R::sync();
+        $ok($get($c['uuid'])['state'] === 'pending', 'decisão descartada: ' . $label);
+    }
+    $hist = count($DB->t[$HIST]);
+    $d = $dec(['note' => 'pode']);
+    $box['decisions'] = [$d];
+    R::sync();
+    $last = end($DB->t[$HIST]);
+    $ok($get($c['uuid'])['state'] === 'applied' && count($DB->t[$HIST]) === $hist + 1 && $last['users_id'] === 7 && $get($c['uuid'])['users_id'] === 7, 'decisão da página aplicada pelo GLPI no nome de quem aprovou');
+    $box['decisions'] = [$d, $dec([])];
+    R::sync();
+    $ok(count($DB->t[$HIST]) === $hist + 1, 'decisão repetida não aplica de novo');
+    $DB->update('glpi_users', ['is_active' => 0], ['id' => 7]);
+    R::sync(true);
+    $ok($adminData['admins'] === [] && $adminData['requests'] === [], 'usuário desativado sai da página');
+    $DB->update('glpi_users', ['is_active' => 1], ['id' => 7]);
+    \Session::$user = 7;
+    R::removeAdmin(7);
+    $ok(R::admin(7) === null, 'acesso da URE removido');
+
+    // Tralla
+    $ok(R::applyFromTralla('Computer', 11, 'manutencao', 'x') === null && R::assetInfo('Computer', 11) === null, 'Tralla: computador nativo fica de fora');
+    $hist = count($DB->t[$HIST]);
+    $ok(R::applyFromTralla($TYPE, 11, 'manutencao', 'card M1') === true && count($DB->t[$HIST]) === $hist + 1 && $DB->t['glpi_assets_assets'][0]['states_id'] === 16, 'Tralla: Em andamento vira Manutenção');
+    $ok(R::applyFromTralla($TYPE, 11, 'manutencao', 'card M1') === true && count($DB->t[$HIST]) === $hist + 1, 'Tralla: repetir não duplica o histórico');
+    $ok(R::applyFromTralla($TYPE, 11, 'ativo', 'fim', 30) === true && $DB->t['glpi_assets_assets'][0]['states_id'] === 30, 'Tralla: resultado mantém o estado próprio');
+    $ok(R::applyFromTralla($TYPE, 12, 'ativo', 'x') === false, 'Tralla: não passa por cima de transferência');
+    R::sync(true);
+    $c = $mk(1, 11, 'Danificado');
+    R::ingest($c);
+    $info = R::assetInfo($TYPE, 11);
+    $ok($info['status'] === 'Ativo' && $info['request']['status'] === 'Danificado' && $info['request']['url'] !== '', 'Tralla: card vê status e pedido da escola');
+    \Session::$rights = false;
+    $ok(R::assetInfo($TYPE, 11)['request']['url'] === '', 'Tralla: sem permissão não vê o link de aprovar');
+    \Session::$rights = true;
+    R::applyFromTralla($TYPE, 11, 'manutencao', 'card');
+    $ok(R::decide($get($c['uuid'])['id'], true) === 'conflict', 'Tralla mudou antes de aprovar: conflito');
 
     $c = $mk(2, 21);
     R::ingest($c);

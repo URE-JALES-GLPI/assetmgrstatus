@@ -67,6 +67,12 @@ function public_(body) {
       return login_(body);
     case 'google':
       return google_(body);
+    case 'admin_login':
+      return adminLogin_(body);
+    case 'admin_list':
+      return adminList_(adminSession_(body.token, body.auto === true));
+    case 'admin_decide':
+      return adminDecide_(adminSession_(body.token), body);
     case 'list':
       return list_(session_(body.token, body.auto === true));
     case 'change':
@@ -310,6 +316,97 @@ function change_(session, body) {
   });
 }
 
+// ---------------------------------------------------------------- URE
+
+function admin_() {
+  return read_('admin.json') || { admins: [], requests: [] };
+}
+
+function adminLogin_(body) {
+  var login = clean_(body.login, 255).toLowerCase();
+  var admin = admin_().admins.filter(function (a) { return a.login === login; })[0];
+  if (admin) {
+    attempt_('adm_' + admin.id, 'da URE ' + login);
+  }
+  var hash = pbkdf2_(String(body.password || '').trim().slice(0, 100), admin ? admin.salt : 'nenhum', admin ? admin.iterations : 20000);
+  if (!admin || !same_(hash, admin.hash)) {
+    throw new Error('Usuário ou senha incorretos.');
+  }
+  attemptOk_('adm_' + admin.id);
+  var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  CacheService.getScriptCache().put(sessionKey_(token), JSON.stringify({ a: admin.id, v: admin.version, t: Date.now() }), IDLE_SECONDS);
+  withLock_(function () { event_('Administrador ' + login + ' entrou na página'); });
+  var data = adminList_(admin);
+  data.token = token;
+  return data;
+}
+
+function adminSession_(token, auto) {
+  var cache = CacheService.getScriptCache();
+  var key = sessionKey_(token);
+  var session = JSON.parse(cache.get(key) || 'null');
+  var admin = session && session.a && Date.now() - session.t < SESSION_HOURS * 3600000
+    ? admin_().admins.filter(function (a) { return a.id === session.a && a.version === session.v; })[0] : null;
+  if (!admin) {
+    var error = new Error('Sua sessão terminou. Entre de novo.');
+    error.expired = true;
+    throw error;
+  }
+  if (!auto) {
+    cache.put(key, JSON.stringify(session), IDLE_SECONDS);
+  }
+  return admin;
+}
+
+function adminList_(admin) {
+  var sent = {};
+  outbox_().decisions.forEach(function (d) { sent[d.request] = d.approve; });
+  return {
+    ok: true, admin: true, name: admin.name || admin.login,
+    requests: admin_().requests.map(function (r) {
+      if (r.state === 'pending' && sent[r.uuid] !== undefined) {
+        r.state = sent[r.uuid] ? 'approving' : 'rejecting';
+      }
+      return r;
+    })
+  };
+}
+
+/** Só registra a decisão: quem confere a permissão e aplica é o GLPI. */
+function adminDecide_(admin, body) {
+  var note = clean_(body.note, 300);
+  var approve = body.approve === true;
+  var uuids = Array.isArray(body.requests) ? body.requests.map(String) : [];
+  if (!uuids.length || uuids.length > MAX_ITEMS) {
+    throw new Error('Escolha de 1 a ' + MAX_ITEMS + ' pedidos por vez.');
+  }
+  if (!approve && !note) {
+    throw new Error('Escreva o motivo da recusa: a escola vai ver.');
+  }
+  return withLock_(function () {
+    var box = outbox_();
+    var open = {};
+    admin_().requests.forEach(function (r) { open[r.uuid] = r.state === 'pending'; });
+    box.decisions.forEach(function (d) { open[d.request] = false; });
+    var done = 0;
+    uuids.forEach(function (uuid) {
+      if (open[uuid] !== true) {
+        return;
+      }
+      open[uuid] = false;
+      done++;
+      box.decisions.push({ uuid: Utilities.getUuid().replace(/-/g, ''), request: uuid, approve: approve, note: note, user: admin.id, version: admin.version });
+    });
+    if (done) {
+      write_('saida.json', box);
+    }
+    var data = adminList_(admin);
+    data.done = done;
+    data.skipped = uuids.length - done;
+    return data;
+  });
+}
+
 // ---------------------------------------------------------------- GLPI
 
 function glpi_(body) {
@@ -324,6 +421,11 @@ function glpi_(body) {
       return pull_(body.settings);
     case 'push':
       return withLock_(function () { return push_(body.entity); });
+    case 'push_admin':
+      return withLock_(function () {
+        write_('admin.json', { admins: body.data.admins || [], requests: body.data.requests || [] });
+        return { ok: true };
+      });
     case 'ack':
       return withLock_(function () { return ack_(body.uuids); });
     default:
@@ -338,7 +440,7 @@ function pull_(settings) {
     props.setProperty('SETTINGS', value);
   }
   var box = outbox_();
-  return { ok: true, changes: box.changes.slice(0, 100), events: box.events.slice(0, 100), passwords: box.passwords, empty: !Object.keys(index_().cie).length };
+  return { ok: true, changes: box.changes.slice(0, 100), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
 }
 
 function push_(entity) {
@@ -379,7 +481,7 @@ function ack_(uuids) {
   (Array.isArray(uuids) ? uuids : []).forEach(function (uuid) { done[uuid] = true; });
   var box = outbox_();
   var keep = function (row) { return !done[row.uuid]; };
-  write_('saida.json', { changes: box.changes.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep) });
+  write_('saida.json', { changes: box.changes.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep), decisions: box.decisions.filter(keep) });
   return { ok: true };
 }
 
@@ -404,7 +506,7 @@ function entity_(id) {
 
 function outbox_() {
   var box = read_('saida.json') || {};
-  return { changes: box.changes || [], events: box.events || [], passwords: box.passwords || [] };
+  return { changes: box.changes || [], events: box.events || [], passwords: box.passwords || [], decisions: box.decisions || [] };
 }
 
 /** Para o log do GLPI. Chamar sempre dentro de withLock_. */
