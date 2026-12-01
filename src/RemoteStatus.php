@@ -48,35 +48,18 @@ class RemoteStatus extends CommonGLPI
     public const SCHOOL_STATUSES = ['Disponível', 'Chamado aberto', 'Danificado', 'Não localizado'];
     public const NEED_PROBLEMS   = ['Chamado aberto', 'Danificado'];
 
-    /** Checklist por tipo: problema => componente afetado do plugin ('' quando não há um). */
-    public const PROBLEMS = [
-        'Notebook' => [
-            'Não liga' => '', 'Bateria não carrega ou dura pouco' => 'battery', 'Carregador ou entrada de carga com defeito' => 'charger_port',
-            'Tela quebrada ou com defeito' => 'screen', 'Teclado com defeito' => 'keyboard', 'Touchpad (mouse) com defeito' => 'touchpad',
-            'Carcaça ou dobradiça quebrada' => 'case', 'Botão liga/desliga com defeito' => 'power_button', 'Entradas USB com defeito' => 'usb_ports',
-            'Wi-Fi não funciona' => 'wifi', 'Sem som ou câmera' => '', 'Sistema não inicia' => '', 'Lento ou travando' => '', 'Outro problema' => '',
-        ],
-        'Desktop' => [
-            'Não liga' => '', 'Sem imagem no monitor' => 'video_port', 'Monitor quebrado ou com defeito' => 'screen', 'Teclado com defeito' => 'keyboard',
-            'Mouse com defeito' => '', 'Botão liga/desliga com defeito' => 'power_button', 'Entradas USB com defeito' => 'usb_ports',
-            'Sem rede ou internet' => '', 'Desliga sozinho ou faz barulho' => '', 'Sistema não inicia' => '', 'Lento ou travando' => '', 'Outro problema' => '',
-        ],
-        'Tablet' => self::MOBILE_PROBLEMS,
-        'Celular' => self::MOBILE_PROBLEMS,
-        'Televisao' => [
-            'Não liga' => '', 'Tela quebrada ou com defeito' => 'screen', 'Sem imagem' => '', 'Sem som' => '', 'Entrada HDMI com defeito' => 'video_port',
-            'Entradas USB com defeito' => 'usb_ports', 'Wi-Fi não funciona' => 'wifi', 'Controle remoto não funciona' => '', 'Outro problema' => '',
-        ],
-        'PlataformadeRecarga' => [
-            'Não liga' => '', 'Não carrega os aparelhos' => '', 'Tomada ou cabo com defeito' => '', 'Porta ou fechadura quebrada' => '',
-            'Rodinha ou estrutura quebrada' => 'case', 'Outro problema' => '',
-        ],
+    /**
+     * Checklist igual para todos os tipos, para servir a seleções misturadas: problema => componente
+     * afetado do plugin ('' quando não dá para saber qual é).
+     */
+    private const COMMON_PROBLEMS = [
+        'Não liga' => '', 'Tela ou imagem' => 'screen', 'Bateria ou carregador' => 'battery', 'Teclado, mouse ou toque' => '',
+        'Internet ou Wi-Fi' => 'wifi', 'Som ou câmera' => '', 'Sistema ou lentidão' => '', 'Quebrado ou peça faltando' => 'case',
+        'Outro problema' => '',
     ];
-    private const MOBILE_PROBLEMS = [
-        'Não liga' => '', 'Bateria não carrega ou dura pouco' => 'battery', 'Entrada de carga com defeito' => 'charger_port',
-        'Tela quebrada ou com defeito' => 'screen', 'Toque na tela não responde' => '', 'Botões com defeito' => 'power_button',
-        'Carcaça quebrada' => 'case', 'Wi-Fi não funciona' => 'wifi', 'Bluetooth não funciona' => 'bluetooth', 'Sem som ou câmera' => '',
-        'Bloqueado por senha ou conta' => '', 'Lento ou travando' => '', 'Outro problema' => '',
+    public const PROBLEMS = [
+        'Notebook' => self::COMMON_PROBLEMS, 'Desktop' => self::COMMON_PROBLEMS, 'Tablet' => self::COMMON_PROBLEMS,
+        'Celular' => self::COMMON_PROBLEMS, 'Televisao' => self::COMMON_PROBLEMS, 'PlataformadeRecarga' => self::COMMON_PROBLEMS,
     ];
 
     /** Dividem o status do plugin com outro: no GLPI usam o estado de mesmo nome, se existir. */

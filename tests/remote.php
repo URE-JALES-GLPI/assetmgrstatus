@@ -249,7 +249,7 @@ namespace Test {
         return [];
     };
 
-    $c = $mk(1, 17, 'Danificado', ['problems' => ['Tela quebrada ou com defeito', 'Lento ou travando', 'Inventado'], 'reason' => '']);
+    $c = $mk(1, 17, 'Danificado', ['problems' => ['Tela ou imagem', 'Sistema ou lentidão', 'Inventado'], 'reason' => '']);
     $box['changes'] = [$c];
     $box['events'] = [['uuid' => bin2hex(random_bytes(16)), 'text' => 'EE Um: Ana entrou']];
     $fail = 'push';
@@ -261,7 +261,7 @@ namespace Test {
     $ok(count($DB->t[R::LOGS]) === $logs, 'evento do log não duplica');
     $h = $DB->t[$HIST][0];
     $ok($get($c['uuid'])['state'] === 'applied' && count($DB->t[$HIST]) === 1 && $DB->t['glpi_assets_assets'][6]['states_id'] === 10, 'mudança da escola aplica na hora, uma vez só');
-    $ok(json_decode($h['components'], true) === ['screen' => 'Tela quebrada ou com defeito'] && str_contains($h['reason'], 'Lento ou travando') && !str_contains($h['reason'], 'Inventado') && str_contains($h['reason'], 'Ana Souza'), 'checklist vira Componentes Afetados e histórico, sem itens inventados');
+    $ok(json_decode($h['components'], true) === ['screen' => 'Tela ou imagem'] && str_contains($h['reason'], 'Sistema ou lentidão') && !str_contains($h['reason'], 'Inventado') && str_contains($h['reason'], 'Ana Souza'), 'checklist vira Componentes Afetados e histórico, sem itens inventados');
     $ok($pushed[1]['machines'][5]['status'] === 'Danificado', 'a página recebe o novo status na mesma sincronização');
     $x = $mk(1, 17, 'Disponível', ['reason' => '']);
     R::ingest($x);
