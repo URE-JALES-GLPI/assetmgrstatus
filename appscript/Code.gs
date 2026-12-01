@@ -301,7 +301,7 @@ function change_(session, body) {
         return;
       }
       box.changes.push({
-        uuid: uuid, entity: entity.id, id: id, name: machine.name, base: machine.base, status: status, reason: reason,
+        uuid: uuid, entity: entity.id, school: entity.name, id: id, name: machine.name, from: machine.status, base: machine.base, status: status, reason: reason,
         by: session.name, via: session.via, at: new Date().toISOString()
       });
       done.push(uuid);
@@ -360,15 +360,26 @@ function adminSession_(token, auto) {
 
 function adminList_(admin) {
   var sent = {};
-  outbox_().decisions.forEach(function (d) { sent[d.request] = d.approve; });
+  var box = outbox_();
+  var known = {};
+  var requests = admin_().requests;
+  box.decisions.forEach(function (d) { sent[d.request] = d.approve; });
+  requests.forEach(function (r) { known[r.uuid] = true; });
+  // Acabou de ser pedido: aparece já, mas só dá para decidir depois que o GLPI conferir.
+  var arriving = box.changes.filter(function (c) { return !known[c.uuid]; }).map(function (c) {
+    return {
+      uuid: c.uuid, number: 0, school: c.school || '', name: c.name, from: c.from || '', status: c.status, plugin: '', reason: c.reason,
+      by: c.by, via: c.via, state: 'arriving', note: '', at: c.at
+    };
+  });
   return {
     ok: true, admin: true, name: admin.name || admin.login,
-    requests: admin_().requests.map(function (r) {
+    requests: arriving.reverse().concat(requests.map(function (r) {
       if (r.state === 'pending' && sent[r.uuid] !== undefined) {
         r.state = sent[r.uuid] ? 'approving' : 'rejecting';
       }
       return r;
-    })
+    }))
   };
 }
 

@@ -105,7 +105,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
 
 <section id="adm" hidden>
   <div class="top"><div class="wrap">
-    <div class="bar"><div><h1>Pedidos das escolas</h1><small id="aWho"></small></div><button class="btn ghost" id="aExit">Sair</button></div>
+    <div class="bar"><div><h1>Pedidos das escolas</h1><small id="aWho"></small></div><div style="display:flex;gap:8px;flex:none"><button class="btn ghost" id="aNow">Atualizar</button><button class="btn ghost" id="aExit">Sair</button></div></div>
     <div class="tabs" role="tablist"><button role="tab" id="aTabP" aria-selected="true">Aguardando</button><button role="tab" id="aTabD" aria-selected="false">Decididos</button></div>
   </div></div>
   <main>
@@ -212,7 +212,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     update(answer);
     $('enter').hidden = true; $('panel').hidden = false; tab('M');
     clearInterval(idle);
-    idle = setInterval(refresh, 120000);
+    idle = setInterval(refresh, 60000);
   }
 
   async function refresh() {
@@ -415,7 +415,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
 
   // ---------------- acesso da URE
   var A = null, aTab = 'P', aSel = {}, aApprove = true;
-  STATES.approving = ['Aprovando…', 't-ok']; STATES.rejecting = ['Recusando…', 't-bad'];
+  STATES.arriving = ['Chegando no GLPI…', 't-warn']; STATES.approving = ['Aprovando…', 't-ok']; STATES.rejecting = ['Recusando…', 't-bad'];
   function aStore(v) { try { v ? sessionStorage.setItem('amsA', v) : sessionStorage.removeItem('amsA'); } catch (e) { /* pede login de novo */ } }
   function mode(adm) { $('loginForm').hidden = adm; $('admForm').hidden = !adm; say($('loginMsg'), ''); say($('admMsg'), ''); }
   function aLeave(text) {
@@ -427,7 +427,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     if (answer.token) { token = answer.token; aStore(token); }
     $('aPass').value = ''; say($('aMsg'), '');
     aUpdate(answer); $('enter').hidden = true; $('adm').hidden = false;
-    clearInterval(idle); idle = setInterval(aRefresh, 60000);
+    clearInterval(idle); idle = setInterval(aRefresh, 20000);
   }
   async function aRefresh() {
     if (document.hidden || $('aDlg').open || !A || !token) { return; }
@@ -441,7 +441,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     aRender();
   }
   function aRows() {
-    var words = plain($('aSearch').value).split(/\s+/).filter(Boolean), waiting = ['pending', 'approving', 'rejecting'];
+    var words = plain($('aSearch').value).split(/\s+/).filter(Boolean), waiting = ['arriving', 'pending', 'approving', 'rejecting'];
     return A.requests.filter(function (r) {
       var text = plain([r.school, r.name, r.by, r.status, r.reason, r.number].join(' '));
       return (waiting.indexOf(r.state) >= 0) === (aTab === 'P') && words.every(function (w) { return text.indexOf(w) >= 0; });
@@ -455,14 +455,14 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     var nodes = rows.map(function (r) {
       var box = el(r.state === 'pending' ? 'label' : 'div', 'req'), row = el('div', 'row'), left = el('div'), state = STATES[r.state] || [r.state, ''];
       box.style.display = 'block';
-      left.append(el('b', '', r.name || 'Máquina'), el('div', 'sub', r.school + ' · pedido #' + r.number));
+      left.append(el('b', '', r.name || 'Máquina'), el('div', 'sub', r.school + (r.number ? ' · pedido #' + r.number : '')));
       if (r.state === 'pending') {
         var c = el('input'); c.type = 'checkbox'; c.checked = !!aSel[r.uuid]; c.style.cssText = 'width:24px;height:24px;flex:none;accent-color:var(--pri)';
         c.setAttribute('aria-label', 'Selecionar pedido ' + r.number);
         c.onchange = function () { if (c.checked) { aSel[r.uuid] = true; } else { delete aSel[r.uuid]; } aBar(); };
         row.append(left, c);
       } else { row.append(left, el('span', 'pill ' + state[1], state[0])); }
-      box.append(row, el('p', '', r.from + ' → ' + r.status + ' (no plugin: ' + r.plugin + ')'), el('p', '', r.reason));
+      box.append(row, el('p', '', r.from + ' → ' + r.status + (r.plugin ? ' (no plugin: ' + r.plugin + ')' : '')), el('p', '', r.reason));
       if (r.note) { box.append(el('p', 'msg info', r.note)); }
       box.append(el('div', 'note', r.by + ' · ' + r.via + ' · ' + date(r.at)));
       return box;
@@ -498,6 +498,11 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   };
   $('aDlg').oncancel = function (e) { if ($('aSend').disabled) { e.preventDefault(); } };
   $('aCancel').onclick = function () { $('aDlg').close(); };
+  $('aNow').onclick = async function () {
+    $('aNow').disabled = true;
+    try { aUpdate(await call({ action: 'admin_list', token: token })); } catch (e) { if (e.expired) { aLeave(e.message); } else { say($('aMsg'), e.message); } }
+    $('aNow').disabled = false;
+  };
   $('aYes').onclick = function () { aAsk(true); };
   $('aNo').onclick = function () { aAsk(false); };
   $('aTabP').onclick = function () { aTab = 'P'; aRender(); };
