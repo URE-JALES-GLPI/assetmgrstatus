@@ -34,7 +34,7 @@ ok(secret.length === 64 && secret === props.SECRET, 'segredo gerado uma vez só'
 ok(!raw({ secret: 'errado', action: 'pull' }).ok && !raw({ secret: '', action: 'pull' }).ok && !raw({ action: 'pull' }).ok, 'GLPI sem segredo certo não entra');
 ok(!ctx.api({ secret: 'x', action: 'push', entity: {} }).ok, 'a página não alcança as ações do GLPI');
 const CLIENT = '1-a.apps.googleusercontent.com';
-const settings = { statuses: ['Disponível', 'Danificado', 'Não localizado'], client_id: CLIENT };
+const settings = { statuses: ['Disponível', 'Danificado', 'Não localizado'], need_problems: ['Danificado'], problems: { Desktop: ['Não liga', 'Outro problema'], Tablet: ['Tela quebrada'] }, client_id: CLIENT };
 ok(glpi('pull', { settings }).empty === true, 'script vazio avisa o GLPI para mandar tudo');
 
 const school = (id, cie, pass, extra = {}) => ({ id, name: 'EE ' + id, cie, active: true, salt: 's' + id, hash: crypto.pbkdf2Sync(pass, 's' + id, 100, 32, 'sha256').toString('hex'),
@@ -56,21 +56,24 @@ ok(!JSON.stringify(a).includes('hash') && !JSON.stringify(a).includes('salt'), '
 ok(!Object.keys(cache).some(k => k.includes(a.token)), 'token da sessão não fica guardado');
 ok(!raw({ action: 'list', token: 'x' }).ok && raw({ action: 'list', token: '' }).expired, 'sem sessão não lista');
 
-const change = (token, items, status = 'Danificado', reason = 'tela quebrada') => raw({ action: 'change', token, status, reason, items });
+const change = (token, items, status = 'Danificado', problems = ['Não liga'], extra = {}) => raw({ action: 'change', token, status, problems, items, ...extra });
 const u = uuid();
 ok(/não é da sua escola/.test(change(a.token, [{ id: 21, base: 'b1', uuid: uuid() }]).problems[0].error), 'máquina de outra escola barrada');
 ok(/transferência/.test(change(a.token, [{ id: 12, base: 'b2', uuid: uuid() }]).problems[0].error), 'máquina em transferência barrada');
 ok(/Mudou no GLPI/.test(change(a.token, [{ id: 11, base: 'velho', uuid: uuid() }]).problems[0].error), 'lista velha barrada');
 ok(/status da lista/.test(change(a.token, [{ id: 11, base: 'b1', uuid: u }], 'Roubado').error), 'status fora da lista barrado');
-ok(/motivo/.test(change(a.token, [{ id: 11, base: 'b1', uuid: u }], 'Danificado', 'x').error), 'exige motivo');
+ok(/problema/.test(change(a.token, [{ id: 11, base: 'b1', uuid: u }], 'Danificado', []).problems[0].error), 'Danificado exige checklist');
+ok(/problema/.test(change(a.token, [{ id: 11, base: 'b1', uuid: u }], 'Danificado', ['Tela quebrada', '<b>x</b>']).problems[0].error), 'checklist de outro tipo ou inventada não vale');
+ok(/problema/.test(raw({ action: 'change', token: a.token, status: 'Danificado', problems: 'x', items: [{ id: 11, base: 'b1', uuid: u }] }).problems[0].error), 'checklist malformada não quebra');
+ok(a.need_problems[0] === 'Danificado' && a.checklists.Desktop.length === 2 && change(a.token, [{ id: 11, base: 'velho', uuid: uuid() }]).checklists.Desktop.length === 2, 'a página recebe as checklists, também depois de mudar');
 ok(/já está/i.test(change(a.token, [{ id: 11, base: 'b1', uuid: uuid() }], 'Disponível').problems[0].error), 'mesmo status barrado');
 ok(!change(a.token, Array.from({ length: 51 }, () => ({ id: 11, base: 'b1', uuid: uuid() }))).ok, 'no máximo 50 por vez');
 ok(glpi('pull', { settings }).events.some(e => e.text === 'Ana Souza entrou com o CIE 27054 (EE 1)'), 'cada entrada vai para o log com nome, CIE e escola');
 const sent = change(a.token, [{ id: 11, base: 'b1', uuid: u }]);
-ok(sent.done === 1 && sent.requests[0].state === 'pending', 'pedido registrado');
-ok(sent.machines[0].status === 'Disponível', 'pedido não muda o status na página');
+ok(sent.done === 1 && sent.requests[0].state === 'sending' && glpi('pull', { settings }).changes[0].problems[0] === 'Não liga', 'mudança registrada com os problemas');
+ok(sent.machines[0].status === 'Disponível', 'o status só muda quando o GLPI aplica');
 ok(change(a.token, [{ id: 11, base: 'b1', uuid: u }]).done === 1 && glpi('pull', { settings }).changes.length === 1, 'mesmo envio repetido não duplica');
-ok(/aguardando/.test(change(a.token, [{ id: 11, base: 'b1', uuid: uuid() }]).problems[0].error), 'segundo pedido da mesma máquina barrado');
+ok(/a caminho/.test(change(a.token, [{ id: 11, base: 'b1', uuid: uuid() }]).problems[0].error), 'segundo pedido da mesma máquina barrado');
 const b = login('27066', 'senha-da-dois');
 ok(b.requests.length === 0, 'uma escola não vê pedidos da outra');
 
@@ -139,8 +142,32 @@ const al = (login, password) => raw({ action: 'admin_login', login, password });
 ok(!al('leo', 'x').ok, 'sem acesso criado ninguém entra como URE');
 glpi('push_admin', { data: { admins: [adm(7, 'leo', 'senha-da-ure-7')], requests: [rq(r1), rq(r2), rq(r3, 'applied')] } });
 ok(al('leo', 'errada').error === al('ninguem', 'errada').error && !al('__proto__', 'x').ok, 'URE: senha errada e usuário inexistente respondem igual');
+const tr = (token, items, kind = 'ure', problems = ['Não liga'], id = uuid()) => raw({ action: 'transfer', token, uuid: id, kind, problems, items });
+glpi('push', { entity: school(1, '27054', 'senha-por-google', { version: 'v9', machines: [
+  { id: 11, name: 'PC1', status: 'Disponível', base: 'b1', locked: false, type: 'Desktop', move: '' },
+  { id: 12, name: 'PC2', status: 'Em manutenção', base: 'b2', locked: true, type: 'Desktop', move: 'tech', where: 'Na assistência técnica' },
+  { id: 13, name: 'PC3', status: 'Disponível', base: 'b3', locked: false, type: 'Desktop', move: '' },
+  { id: 14, name: 'PC4', status: 'Em manutenção', base: 'b4', locked: true, type: 'Desktop', move: 'ure', where: 'Na URE' }] }) });
+let ts = login('27054', 'senha-por-google');
+ok(ts.ok && tr('x', [{ id: 11, base: 'b1' }]).expired, 'transferir exige sessão');
+ok(/onde/.test(tr(ts.token, [{ id: 11, base: 'b1' }], 'casa').error) && /problema/.test(tr(ts.token, [{ id: 11, base: 'b1' }], 'ure', ['inventado']).error) && !tr(ts.token, []).ok, 'transferir: destino, checklist e seleção obrigatórios');
+ok(!tr(ts.token, Array.from({ length: 51 }, () => ({ id: 11, base: 'b1' }))).ok, 'transferir: no máximo 50');
+let t0 = tr(ts.token, [{ id: 11, base: 'b1' }, { id: 14, base: 'b4' }]);
+ok(t0.done === 0 && /Na URE/.test(t0.problems[0].error) && glpi('pull', { settings }).moves.length === 0, 'transferir é tudo ou nada');
+ok(tr(ts.token, [{ id: 21, base: 'b1' }]).done === 0 && tr(ts.token, [{ id: 11, base: 'velho' }]).done === 0 && tr(ts.token, [{ id: 11, base: 'b1' }, { id: 11, base: 'b1' }]).done === 0, 'transferir: outra escola, lista velha e repetida barradas');
+const tu = uuid();
+t0 = tr(ts.token, [{ id: 11, base: 'b1' }], 'tech', ['Não liga'], tu);
+ok(t0.done === 1 && tr(ts.token, [{ id: 11, base: 'b1' }], 'tech', ['Não liga'], tu).done === 1 && glpi('pull', { settings }).moves.length === 1, 'transferência registrada; repetir o envio não duplica');
+ok(/a caminho/.test(change(ts.token, [{ id: 11, base: 'b1', uuid: uuid() }]).problems[0].error) && tr(ts.token, [{ id: 11, base: 'b1' }]).done === 0, 'máquina em transferência não muda nem transfere de novo');
+const bk = (id, base, status = 'Disponível', problems = []) => change(ts.token, [{ id, base, uuid: uuid() }], status, problems, { back: true });
+ok(/Não está/.test(bk(13, 'b3').problems[0].error) && /Não está/.test(bk(14, 'b4').problems[0].error), 'retorno só de quem está na assistência');
+ok(/problema/.test(bk(12, 'b2', 'Danificado').problems[0].error), 'retorno Danificado exige checklist');
+ok(!change(ts.token, [{ id: 12, base: 'b2', uuid: uuid() }, { id: 13, base: 'b3', uuid: uuid() }], 'Disponível', [], { back: true }).ok, 'retorno é aparelho por aparelho');
+ok(bk(12, 'b2').done === 1 && glpi('pull', { settings }).changes.slice(-1)[0].back === true, 'retorno vai para o GLPI');
+glpi('ack', { uuids: glpi('pull', { settings }).moves.concat(glpi('pull', { settings }).changes).map(x => x.uuid) });
+ok(glpi('pull', { settings }).moves.length === 0, 'transferência confirmada sai da fila');
 const fresh = uuid(), fs1 = login('27054', 'senha-por-google');
-change(fs1.token, [{ id: 13, base: 'b3', uuid: fresh }]);
+raw({ action: 'transfer', token: fs1.token, uuid: fresh, kind: 'ure', problems: ['Não liga'], items: [{ id: 13, base: 'b3' }] });
 const early = al('leo', 'senha-da-ure-7');
 ok(early.requests[0].uuid === fresh && early.requests[0].state === 'arriving' && early.requests[0].school === 'EE 1', 'URE vê o pedido na hora, antes do GLPI buscar');
 ok(raw({ action: 'admin_decide', token: early.token, approve: true, requests: [fresh] }).done === 0, 'pedido que o GLPI ainda não conferiu não pode ser decidido');

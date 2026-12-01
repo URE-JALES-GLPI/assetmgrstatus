@@ -3,7 +3,7 @@
  *
  * O GLPI fica em rede interna, então o Google nunca chama o GLPI: é o GLPI que chama este script
  * para enviar as máquinas (push), buscar os pedidos (pull) e confirmar que os guardou (ack).
- * Aqui nada muda status: a página só registra pedidos, que a URE aprova no GLPI.
+ * Aqui nada muda status: a página só registra; quem confere tudo de novo e aplica é o GLPI.
  *
  * No Drive ficam um arquivo por escola, um índice e a fila de saída. Senhas chegam do GLPI já como
  * hash com sal. O segredo fica nas propriedades do script, nunca neste arquivo.
@@ -77,6 +77,8 @@ function public_(body) {
       return list_(session_(body.token, body.auto === true));
     case 'change':
       return change_(session_(body.token), body);
+    case 'transfer':
+      return transfer_(session_(body.token), body);
     case 'password':
       return password_(session_(body.token), body);
     case 'logout':
@@ -237,35 +239,127 @@ function list_(session) {
   entity.requests.forEach(function (r) { known[r.uuid] = true; });
   var waiting = outbox_().changes.filter(function (c) { return c.entity === entity.id && !known[c.uuid]; })
     .map(function (c) {
-      return { uuid: c.uuid, id: c.id, name: c.name, status: c.status, reason: c.reason, by: c.by, state: 'pending', note: '', at: c.at };
+      return { uuid: c.uuid, id: c.id, name: c.name, status: c.status, reason: c.reason, by: c.by, state: 'sending', note: '', at: c.at };
     });
+  outbox_().moves.forEach(function (m) {
+    if (m.entity === entity.id && !known[m.uuid]) {
+      waiting.push({
+        uuid: m.uuid, move: true, ids: m.items.map(function (i) { return i.id; }), items: m.names, status: '', reason: m.problems.join('; '),
+        name: 'Transferência para ' + (m.kind === 'tech' ? 'Assistência Técnica' : 'URE') + ' (' + m.items.length + ')', by: m.by, state: 'sending', note: '', at: m.at
+      });
+    }
+  });
   return {
     ok: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
-    google: session.via.indexOf('Google ') === 0, statuses: settings_().statuses || [], machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
+    google: session.via.indexOf('Google ') === 0, statuses: settings_().statuses || [],
+    need_problems: settings_().need_problems || [], checklists: settings_().problems || {}, machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
   };
 }
 
-function change_(session, body) {
-  var status = String(body.status || '');
-  var reason = clean_(body.reason, 500);
-  var items = Array.isArray(body.items) ? body.items : [];
-  if ((settings_().statuses || []).indexOf(status) < 0) {
-    throw new Error('Escolha um status da lista.');
+/** Problemas marcados que existem na checklist de algum dos tipos. */
+function problems_(body, machines) {
+  var lists = settings_().problems || {};
+  var allowed = {};
+  machines.forEach(function (m) { (lists[m.type] || []).forEach(function (p) { allowed['p' + p] = true; }); });
+  return (Array.isArray(body.problems) ? body.problems : []).map(String).filter(function (p, i, all) {
+    return allowed['p' + p] && all.indexOf(p) === i;
+  });
+}
+
+/** Escola relida dentro da trava: o GLPI pode ter atualizado neste meio-tempo. */
+function fresh_(session) {
+  var entity = entity_(session.entity.id);
+  if (!entity || entity.version !== session.entity.version) {
+    var expired = new Error('Sua sessão terminou. Entre de novo.');
+    expired.expired = true;
+    throw expired;
   }
-  if (reason.length < 5) {
-    throw new Error('Escreva o motivo (pelo menos 5 letras).');
+  return entity;
+}
+
+/** Máquina com mudança ou transferência ainda a caminho do GLPI, ou esperando decisão. */
+function busy_(entity, box, id) {
+  return box.changes.some(function (c) { return c.entity === entity.id && c.id === id; })
+    || box.moves.some(function (m) { return m.entity === entity.id && m.items.some(function (i) { return i.id === id; }); })
+    || entity.requests.some(function (r) { return r.state === 'pending' && (r.id === id || (r.ids || []).indexOf(id) >= 0); });
+}
+
+/** Transferir para a URE (espera aprovação) ou para a assistência técnica (vale na hora). */
+function transfer_(session, body) {
+  var kind = String(body.kind || '');
+  var uuid = String(body.uuid || '');
+  var items = Array.isArray(body.items) ? body.items : [];
+  if (['ure', 'tech'].indexOf(kind) < 0) {
+    throw new Error('Escolha para onde transferir.');
+  }
+  if (!/^[a-f0-9]{32}$/.test(uuid)) {
+    throw new Error('Pedido inválido.');
   }
   if (!items.length || items.length > MAX_ITEMS) {
     throw new Error('Escolha de 1 a ' + MAX_ITEMS + ' máquinas por vez.');
   }
   return withLock_(function () {
-    // Relido dentro da trava: o GLPI pode ter atualizado a escola neste meio-tempo.
-    var entity = entity_(session.entity.id);
-    if (!entity || entity.version !== session.entity.version) {
-      var expired = new Error('Sua sessão terminou. Entre de novo.');
-      expired.expired = true;
-      throw expired;
+    var entity = fresh_(session);
+    var box = outbox_();
+    var answer = function (done, problems) {
+      var data = list_({ entity: entity, name: session.name, via: session.via });
+      data.done = done;
+      data.problems = problems;
+      return data;
+    };
+    if (entity.requests.concat(box.moves).some(function (r) { return r.uuid === uuid; })) {
+      return answer(items.length, []);
     }
+    var problems = [];
+    var chosen = [];
+    items.forEach(function (item) {
+      var id = Number(item && item.id);
+      var machine = entity.machines.filter(function (m) { return m.id === id; })[0];
+      var problem = !machine ? 'Esta máquina não é da sua escola.'
+        : machine.locked ? (machine.where || 'Está em transferência') + '.'
+        : machine.base !== String(item.base || '') ? 'Mudou no GLPI. Confira a lista atualizada e tente de novo.'
+        : busy_(entity, box, id) ? 'Já tem uma mudança a caminho.'
+        : chosen.some(function (m) { return m.id === id; }) ? 'Repetida.' : '';
+      if (problem) {
+        problems.push({ id: id, name: machine ? machine.name : '', error: problem });
+      } else {
+        chosen.push(machine);
+      }
+    });
+    // Tudo ou nada: a transferência é um pacote só.
+    if (problems.length) {
+      return answer(0, problems);
+    }
+    var list = problems_(body, chosen);
+    if (!list.length) {
+      throw new Error('Marque pelo menos um problema.');
+    }
+    if (box.moves.length >= MAX_OUTBOX) {
+      throw new Error('Muitas transferências esperando o GLPI. Tente mais tarde.');
+    }
+    box.moves.push({
+      uuid: uuid, entity: entity.id, school: entity.name, kind: kind, problems: list, names: chosen.map(function (m) { return m.name; }),
+      items: chosen.map(function (m) { return { id: m.id, base: m.base }; }), by: session.name, via: session.via, at: new Date().toISOString()
+    });
+    write_('saida.json', box);
+    return answer(chosen.length, []);
+  });
+}
+
+/** Mudança de status: o GLPI aplica na próxima busca. Com back, confirma a volta da assistência. */
+function change_(session, body) {
+  var status = String(body.status || '');
+  var items = Array.isArray(body.items) ? body.items : [];
+  var back = body.back === true;
+  if ((settings_().statuses || []).indexOf(status) < 0) {
+    throw new Error('Escolha um status da lista.');
+  }
+  if (!items.length || items.length > (back ? 1 : MAX_ITEMS)) {
+    throw new Error(back ? 'Confirme um aparelho por vez.' : 'Escolha de 1 a ' + MAX_ITEMS + ' máquinas por vez.');
+  }
+  var need = (settings_().need_problems || []).indexOf(status) >= 0;
+  return withLock_(function () {
+    var entity = fresh_(session);
     var box = outbox_();
     var done = [];
     var problems = [];
@@ -275,6 +369,7 @@ function change_(session, body) {
       var machine = entity.machines.filter(function (m) { return m.id === id; })[0];
       var has = function (r) { return r.uuid === uuid; };
       var problem = '';
+      var list = machine && need ? problems_(body, [machine]) : [];
       if (!/^[a-f0-9]{32}$/.test(uuid)) {
         problem = 'Pedido inválido.';
       } else if (entity.requests.some(has) || box.changes.some(has)) {
@@ -283,16 +378,16 @@ function change_(session, body) {
         return;
       } else if (!machine) {
         problem = 'Esta máquina não é da sua escola.';
-      } else if (machine.locked) {
-        problem = 'Está em transferência.';
+      } else if (back ? machine.move !== 'tech' : machine.locked) {
+        problem = back ? 'Não está na assistência técnica.' : (machine.where || 'Está em transferência') + '.';
       } else if (machine.base !== String(item.base || '')) {
-        problem = 'Mudou no GLPI. Confira a lista atualizada e peça de novo.';
-      } else if (machine.status === status) {
+        problem = 'Mudou no GLPI. Confira a lista atualizada e tente de novo.';
+      } else if (!back && machine.status === status) {
         problem = 'Já está com este status.';
-      } else if (entity.requests.concat(box.changes).some(function (r) {
-        return r.id === id && (r.state === 'pending' || r.state === undefined) && (r.entity === undefined || r.entity === entity.id);
-      })) {
-        problem = 'Já tem um pedido aguardando.';
+      } else if (busy_(entity, box, id)) {
+        problem = 'Já tem uma mudança a caminho.';
+      } else if (need && !list.length) {
+        problem = 'Marque pelo menos um problema deste aparelho.';
       } else if (box.changes.length >= MAX_OUTBOX) {
         problem = 'Muitos pedidos esperando o GLPI. Tente mais tarde.';
       }
@@ -301,7 +396,8 @@ function change_(session, body) {
         return;
       }
       box.changes.push({
-        uuid: uuid, entity: entity.id, school: entity.name, id: id, name: machine.name, from: machine.status, base: machine.base, status: status, reason: reason,
+        uuid: uuid, entity: entity.id, school: entity.name, id: id, name: machine.name, from: machine.status, base: machine.base, status: status,
+        problems: list, reason: list.join('; '), back: back,
         by: session.name, via: session.via, at: new Date().toISOString()
       });
       done.push(uuid);
@@ -366,10 +462,10 @@ function adminList_(admin) {
   box.decisions.forEach(function (d) { sent[d.request] = d.approve; });
   requests.forEach(function (r) { known[r.uuid] = true; });
   // Acabou de ser pedido: aparece já, mas só dá para decidir depois que o GLPI conferir.
-  var arriving = box.changes.filter(function (c) { return !known[c.uuid]; }).map(function (c) {
+  var arriving = box.moves.filter(function (m) { return m.kind === 'ure' && !known[m.uuid]; }).map(function (m) {
     return {
-      uuid: c.uuid, number: 0, school: c.school || '', name: c.name, from: c.from || '', status: c.status, plugin: '', reason: c.reason,
-      by: c.by, via: c.via, state: 'arriving', note: '', at: c.at
+      uuid: m.uuid, number: 0, move: true, kind: m.kind, school: m.school, name: 'Transferir ' + m.items.length + ' para URE', items: m.names,
+      reason: m.problems.join('; '), by: m.by, via: m.via, state: 'arriving', note: '', at: m.at
     };
   });
   return {
@@ -445,13 +541,19 @@ function glpi_(body) {
 }
 
 function pull_(settings) {
-  var value = JSON.stringify({ statuses: settings && settings.statuses || [], client_id: String(settings && settings.client_id || '') });
+  var value = JSON.stringify({
+    statuses: settings && settings.statuses || [], need_problems: settings && settings.need_problems || [],
+    problems: settings && settings.problems || {}, client_id: String(settings && settings.client_id || '')
+  });
   var props = PropertiesService.getScriptProperties();
-  if (props.getProperty('SETTINGS') !== value) {
-    props.setProperty('SETTINGS', value);
+  var digest = digest_(value);
+  if (props.getProperty('SETTINGS_SHA') !== digest || !file_('config.json')) {
+    withLock_(function () { write_('config.json', JSON.parse(value)); });
+    props.setProperty('SETTINGS_SHA', digest);
+    CacheService.getScriptCache().remove('config');
   }
   var box = outbox_();
-  return { ok: true, changes: box.changes.slice(0, 100), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
+  return { ok: true, changes: box.changes.slice(0, 100), moves: box.moves.slice(0, 50), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
 }
 
 function push_(entity) {
@@ -492,14 +594,21 @@ function ack_(uuids) {
   (Array.isArray(uuids) ? uuids : []).forEach(function (uuid) { done[uuid] = true; });
   var box = outbox_();
   var keep = function (row) { return !done[row.uuid]; };
-  write_('saida.json', { changes: box.changes.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep), decisions: box.decisions.filter(keep) });
+  write_('saida.json', { changes: box.changes.filter(keep), moves: box.moves.filter(keep), events: box.events.filter(keep), passwords: box.passwords.filter(keep), decisions: box.decisions.filter(keep) });
   return { ok: true };
 }
 
 // ---------------------------------------------------------------- dados
 
 function settings_() {
-  return JSON.parse(PropertiesService.getScriptProperties().getProperty('SETTINGS') || '{}');
+  var cache = CacheService.getScriptCache();
+  var saved = cache.get('config');
+  if (saved) {
+    return JSON.parse(saved);
+  }
+  var value = read_('config.json') || {};
+  cache.put('config', JSON.stringify(value), 300);
+  return value;
 }
 
 function index_() {
@@ -517,7 +626,7 @@ function entity_(id) {
 
 function outbox_() {
   var box = read_('saida.json') || {};
-  return { changes: box.changes || [], events: box.events || [], passwords: box.passwords || [], decisions: box.decisions || [] };
+  return { changes: box.changes || [], moves: box.moves || [], events: box.events || [], passwords: box.passwords || [], decisions: box.decisions || [] };
 }
 
 /** Para o log do GLPI. Chamar sempre dentro de withLock_. */

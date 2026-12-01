@@ -44,8 +44,10 @@ main{padding:16px 16px 120px;max-width:1080px;margin:0 auto}
 .chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:99px;padding:7px 14px;font-size:14px;font-weight:600}
 .chip[aria-pressed=true]{background:var(--pri);border-color:var(--pri);color:var(--on)}
 .list{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(310px,1fr))}
-.filters.three{grid-template-columns:minmax(180px,1fr) minmax(150px,190px) minmax(170px,240px) auto}
-@media(max-width:860px){.filters.three{grid-template-columns:1fr 1fr}}
+.filters.three{grid-template-columns:minmax(180px,1fr) minmax(150px,220px) auto}
+.checks{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin:0 0 14px;max-height:38vh;overflow:auto;padding:2px}
+.checks label{display:flex;gap:9px;align-items:center;min-height:40px;font-size:15px;line-height:1.25}.checks input{width:20px;height:20px;margin:0;flex:none;accent-color:var(--pri)}
+.checks b{grid-column:1/-1;font-size:14px;margin-top:2px}@media(max-width:420px){.checks{grid-template-columns:1fr}}
 .seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card)}
 .seg button{flex:1;border:0;background:none;min-height:44px;padding:6px 16px;font-weight:600;color:var(--muted)}
 .seg button[aria-pressed=true]{background:var(--pri);color:var(--on)}.seg button:focus-visible{outline-offset:-3px}
@@ -105,7 +107,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
 
 <section id="adm" hidden>
   <div class="top"><div class="wrap">
-    <div class="bar"><div><h1>Pedidos das escolas</h1><small id="aWho"></small></div><div style="display:flex;gap:8px;flex:none"><button class="btn ghost" id="aNow">Atualizar</button><button class="btn ghost" id="aExit">Sair</button></div></div>
+    <div class="bar"><div><h1>Transferências das escolas</h1><small id="aWho"></small></div><div style="display:flex;gap:8px;flex:none"><button class="btn ghost" id="aNow">Atualizar</button><button class="btn ghost" id="aExit">Sair</button></div></div>
     <div class="tabs" role="tablist"><button role="tab" id="aTabP" aria-selected="true">Aguardando</button><button role="tab" id="aTabD" aria-selected="false">Decididos</button></div>
   </div></div>
   <main>
@@ -126,28 +128,29 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
 <section id="panel" hidden>
   <div class="top"><div class="wrap">
     <div class="bar"><div><h1 id="school"></h1><small id="who"></small></div><div style="display:flex;gap:8px;flex:none"><button class="btn ghost" id="pass">Senha</button><button class="btn ghost" id="exit">Sair</button></div></div>
-    <div class="tabs" role="tablist"><button role="tab" id="tabM" aria-selected="true">Máquinas</button><button role="tab" id="tabR" aria-selected="false">Pedidos</button></div>
+    <div class="tabs" role="tablist"><button role="tab" id="tabM" aria-selected="true">Máquinas</button><button role="tab" id="tabT" aria-selected="false" hidden>Na assistência</button><button role="tab" id="tabR" aria-selected="false">Histórico</button></div>
   </div></div>
   <main>
     <p class="msg" id="msg" role="status" hidden></p>
     <div id="viewM">
-      <div class="filters three"><input id="search" type="search" placeholder="Nome, nº de série ou controle" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><select id="cat" aria-label="Categoria do dispositivo"></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
+      <div class="filters three"><input id="search" type="search" placeholder="Nome, nº de série ou controle" aria-label="Buscar máquina"><select id="type" aria-label="Tipo de máquina"></select><div class="seg" role="group" aria-label="Visualização"><button type="button" id="vGrid" aria-pressed="true">Grade</button><button type="button" id="vRows" aria-pressed="false">Lista</button></div></div>
       <div class="chips" id="chips"></div>
       <div class="list" id="list"></div>
       <button class="btn ghost more" id="more" hidden>Mostrar mais</button>
     </div>
+    <div id="viewT" hidden></div>
     <div id="viewR" hidden></div>
   </main>
-  <div class="action" id="action" hidden><div class="wrap"><span id="count"></span><button class="btn ghost" id="clear">Limpar</button><button class="btn" id="openMany">Mudar status</button></div></div>
+  <div class="action" id="action" hidden><div class="wrap"><span id="count"></span><button class="btn ghost" id="clear">Limpar</button><button class="btn ghost" style="min-height:48px" id="openMove">Transferir</button><button class="btn" id="openMany">Mudar status</button></div></div>
 </section>
 
 <dialog id="dlg" aria-labelledby="dlgTitle"><form id="dlgForm">
   <h2 id="dlgTitle"></h2><div class="note" id="dlgSub"></div>
   <div class="opts" id="opts" role="radiogroup" aria-label="Novo status"></div>
-  <label class="field"><span>O que aconteceu?</span><textarea id="reason" rows="3" minlength="5" maxlength="500" required placeholder="Ex.: tela trincada, não liga"></textarea></label>
+  <div class="checks" id="checks" hidden></div>
   <p class="msg" id="dlgMsg" role="alert" hidden></p>
-  <p class="note">O pedido vai para a URE. O status só muda depois da aprovação.</p>
-  <div class="two"><button type="button" class="btn ghost" id="cancel">Cancelar</button><button class="btn" id="send">Enviar pedido</button></div>
+  <p class="note" id="dlgNote"></p>
+  <div class="two"><button type="button" class="btn ghost" id="cancel">Cancelar</button><button class="btn" id="send">Salvar</button></div>
 </form></dialog>
 
 <dialog id="pdlg" aria-labelledby="pTitle"><form id="pForm">
@@ -166,9 +169,9 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   var SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxarS1iMBFgXqoqzLa5fH12jSZbK87Mv2HFPfesw8aSNIEaYTcAu9dAo_vF4wBPz2yCCw/exec';
 
   var TONES = { 'Disponível': 't-ok', 'Danificado': 't-bad', 'Inservível': 't-bad', 'Chamado aberto': 't-warn', 'Em manutenção': 't-warn', 'Aguardando peça': 't-vio' };
-  var STATES = { pending: ['Aguardando aprovação', 't-warn'], applied: ['Aprovado', 't-ok'], rejected: ['Recusado', 't-bad'], conflict: ['Não aplicado', 't-warn'], invalid: ['Não aceito', 't-bad'] };
+  var STATES = { pending: ['Aguardando aprovação', 't-warn'], sending: ['Enviando ao GLPI…', 't-warn'], done: ['Concluída', 't-ok'], applied: ['Aplicado', 't-ok'], rejected: ['Recusado', 't-bad'], conflict: ['Não aplicado', 't-warn'], invalid: ['Não aceito', 't-bad'] };
   var PAGE = 60;
-  var data = null, token = '', selected = {}, chip = '', shown = PAGE, target = [], idle = null;
+  var data = null, token = '', selected = {}, chip = '', shown = PAGE, target = [], mode2 = '', moveId = '', idle = null;
   var inScript = typeof google !== 'undefined' && google.script && google.script.run;
 
   function $(id) { return document.getElementById(id); }
@@ -223,7 +226,9 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   function update(answer) {
     data = answer;
     data.pending = {};
-    data.requests.forEach(function (r) { if (r.state === 'pending') { data.pending[r.id] = r; } });
+    data.requests.forEach(function (r) {
+      if (r.state === 'pending' || r.state === 'sending') { (r.ids || [r.id]).forEach(function (id) { data.pending[id] = r; }); }
+    });
     Object.keys(selected).forEach(function (id) {
       var m = data.machines.filter(function (x) { return String(x.id) === id; })[0];
       if (!m || m.locked || data.pending[m.id]) { delete selected[id]; }
@@ -241,17 +246,13 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     select.replaceChildren.apply(select, [''].concat(list).map(function (t) { var o = el('option', '', t || label); o.value = t; return o; }));
     select.value = list.indexOf(keep) >= 0 ? keep : '';
   }
-  /** Com um tipo escolhido, só aparecem as categorias dele. */
-  function options() {
-    fill($('type'), 'Todos os tipos', data.machines.map(function (m) { return m.type; }));
-    fill($('cat'), 'Todas as categorias', data.machines.filter(function (m) { return !$('type').value || m.type === $('type').value; }).map(category));
-  }
+  function options() { fill($('type'), 'Todos os tipos', data.machines.map(function (m) { return m.type; })); }
 
   function base() {
-    var words = plain($('search').value).split(/\s+/).filter(Boolean), type = $('type').value, cat = $('cat').value;
+    var words = plain($('search').value).split(/\s+/).filter(Boolean), type = $('type').value;
     return data.machines.filter(function (m) {
       var text = plain([m.name, m.serial, m.control, m.maker, m.type, category(m)].join(' '));
-      return (!type || m.type === type) && (!cat || category(m) === cat) && words.every(function (w) { return text.indexOf(w) >= 0; });
+      return (!type || m.type === type) && words.every(function (w) { return text.indexOf(w) >= 0; });
     });
   }
 
@@ -259,7 +260,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     var all = base(), counts = {};
     all.forEach(function (m) { counts[m.status] = (counts[m.status] || 0) + 1; });
     var waiting = all.filter(function (m) { return data.pending[m.id]; }).length;
-    var options = [['', 'Todas', all.length]].concat(data.statuses.map(function (s) { return [s, s, counts[s] || 0]; }), [['*', 'Com pedido', waiting]]);
+    var options = [['', 'Todas', all.length]].concat(data.statuses.concat(Object.keys(counts).filter(function (s) { return data.statuses.indexOf(s) < 0; }).sort()).map(function (s) { return [s, s, counts[s] || 0]; }), [['*', 'Em andamento', waiting]]);
     $('chips').replaceChildren.apply($('chips'), options.filter(function (o) { return o[0] === '' || o[2] || o[0] === chip; }).map(function (o) {
       var b = el('button', 'chip', o[1] + ' ' + o[2]);
       b.type = 'button'; b.setAttribute('aria-pressed', chip === o[0]);
@@ -270,8 +271,10 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     $('list').replaceChildren.apply($('list'), rows.slice(0, shown).map(card));
     if (!rows.length) { $('list').append(el('div', 'empty', data.machines.length ? 'Nenhuma máquina com esse filtro.' : 'Nenhuma máquina cadastrada para esta escola.')); }
     $('more').hidden = rows.length <= shown;
-    var open = Object.keys(data.pending).length;
-    $('tabR').textContent = 'Pedidos' + (open ? ' (' + open + ')' : '');
+    var tech = data.machines.filter(function (m) { return m.move === 'tech'; });
+    $('tabT').hidden = !tech.length; $('tabT').textContent = 'Na assistência (' + tech.length + ')';
+    if (!tech.length && !$('viewT').hidden) { tab('M'); }
+    away(tech);
     requests(); bar();
   }
 
@@ -287,20 +290,15 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     info.append(el('b', '', m.name || 'Sem nome'), el('div', 'sub', [category(m), m.maker].filter(Boolean).join(' · ')));
     info.append(el('div', 'sub', [m.serial && 'Série ' + m.serial, m.control && 'Controle ' + m.control].filter(Boolean).join(' · ') || 'Sem número de série'));
     foot.append(el('span', 'pill ' + (TONES[m.status] || ''), m.status));
-    if (m.locked) { foot.append(el('span', 'note', 'Em transferência')); }
-    else if (wait) { foot.append(el('span', 'note', 'Pedido: ' + wait.status)); }
-    else {
-      var b = el('button', 'btn ghost', 'Mudar status');
-      b.type = 'button'; b.onclick = function (e) { e.preventDefault(); ask([m]); };
-      foot.append(b);
-    }
+    if (wait) { foot.append(el('span', 'note', wait.state === 'sending' ? 'Enviando ao GLPI…' : wait.move ? 'Aguardando a URE aprovar' : 'Pedido: ' + wait.status)); }
+    else if (m.locked) { foot.append(el('span', 'note', m.where || 'Em transferência')); }
     c.append(box, info, foot);
     return c;
   }
 
   function bar() {
     var n = Object.keys(selected).length;
-    $('action').hidden = !n || !$('viewR').hidden;
+    $('action').hidden = !n || $('viewM').hidden;
     $('count').textContent = n + (n === 1 ? ' máquina' : ' máquinas');
   }
 
@@ -308,7 +306,8 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     var nodes = data.requests.map(function (r) {
       var box = el('div', 'req'), row = el('div', 'row'), state = STATES[r.state] || [r.state, ''];
       row.append(el('b', '', r.name || 'Máquina'), el('span', 'pill ' + state[1], state[0]));
-      box.append(row, el('div', 'sub', 'Pedido para: ' + r.status), el('p', '', r.reason));
+      box.append(row, el('div', 'sub', r.move ? r.items.join(', ') : 'Novo status: ' + r.status));
+      if (r.reason) { box.append(el('p', '', (r.move ? 'Problemas: ' : '') + r.reason)); }
       if (r.note) { box.append(el('p', 'msg info', 'URE: ' + r.note)); }
       box.append(el('div', 'note', r.by + ' · ' + date(r.at)));
       return box;
@@ -316,22 +315,70 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     $('viewR').replaceChildren.apply($('viewR'), nodes.length ? nodes : [el('div', 'empty', 'Nenhum pedido feito ainda.')]);
   }
 
+  /** Aparelhos na assistência: a escola confirma um por um que voltou e como está. */
+  function away(list) {
+    var nodes = [el('p', 'msg info', 'Quando o aparelho voltar, confirme aqui e diga como ele está.')].concat(list.map(function (m) {
+      var box = el('div', 'req'), row = el('div', 'row'), left = el('div'), wait = data.pending[m.id];
+      left.append(el('b', '', m.name || 'Sem nome'), el('div', 'sub', [category(m), m.maker, m.serial && 'Série ' + m.serial].filter(Boolean).join(' · ')));
+      row.append(left);
+      if (wait) { row.append(el('span', 'note', 'Enviando ao GLPI…')); }
+      else {
+        var b = el('button', 'btn', 'Confirmar retorno'); b.type = 'button'; b.style.flex = 'none';
+        b.onclick = function () { ask([m], 'back'); };
+        row.append(b);
+      }
+      box.append(row);
+      return box;
+    }));
+    $('viewT').replaceChildren.apply($('viewT'), nodes);
+  }
+
   function tab(which) {
-    $('viewM').hidden = which !== 'M'; $('viewR').hidden = which !== 'R';
+    $('viewM').hidden = which !== 'M'; $('viewR').hidden = which !== 'R'; $('viewT').hidden = which !== 'T';
+    $('tabT').setAttribute('aria-selected', which === 'T');
     $('tabM').setAttribute('aria-selected', which === 'M'); $('tabR').setAttribute('aria-selected', which === 'R');
     bar(); window.scrollTo(0, 0);
   }
 
-  function ask(machines) {
+  /** how: status (mudar), move (transferir) ou back (voltou da assistência). */
+  function ask(machines, how) {
     if (machines.length > 50) { say($('msg'), 'Escolha até 50 máquinas por vez.'); window.scrollTo(0, 0); return; }
-    // O número do pedido nasce aqui: reenviar depois de uma falha não cria outro.
+    mode2 = how;
+    // O número nasce aqui: reenviar depois de uma falha não cria outro.
     target = machines.map(function (m) { return { id: m.id, base: m.base, uuid: newId() }; });
-    $('dlgTitle').textContent = machines.length === 1 ? machines[0].name || 'Máquina' : machines.length + ' máquinas';
-    $('dlgSub').textContent = machines.length === 1 ? 'Status atual: ' + machines[0].status : 'O mesmo status e motivo valem para todas.';
-    $('opts').replaceChildren.apply($('opts'), data.statuses.filter(function (s) { return machines.length > 1 || s !== machines[0].status; }).map(function (s) {
-      var l = el('label'), r = el('input'); r.type = 'radio'; r.name = 'status'; r.value = s; r.required = true; l.append(r, s); return l;
+    moveId = newId();
+    var one = machines.length === 1, name = one ? machines[0].name || 'Máquina' : machines.length + ' máquinas';
+    var list = how === 'move' ? [['ure', 'URE'], ['tech', 'Assistência Técnica']]
+      : data.statuses.filter(function (s) { return how === 'back' || !one || s !== machines[0].status; }).map(function (s) { return [s, s]; });
+    $('dlgTitle').textContent = how === 'move' ? 'Transferir ' + name : name;
+    $('dlgSub').textContent = how === 'move' ? 'Para onde vai?' : how === 'back' ? 'Voltou da assistência. Como está agora?'
+      : one ? 'Status atual: ' + machines[0].status : 'O mesmo status vale para todas.';
+    $('opts').replaceChildren.apply($('opts'), list.map(function (o) {
+      var l = el('label'), r = el('input'); r.type = 'radio'; r.name = 'status'; r.value = o[0]; r.required = true;
+      r.onchange = function () { checks(machines, o[0]); };
+      l.append(r, o[1]); return l;
     }));
-    $('reason').value = ''; say($('dlgMsg'), ''); $('dlg').showModal();
+    $('checks').hidden = true; $('checks').replaceChildren(); $('dlgNote').textContent = '';
+    $('send').textContent = how === 'move' ? 'Transferir' : how === 'back' ? 'Confirmar retorno' : 'Salvar';
+    say($('dlgMsg'), ''); $('dlg').showModal();
+  }
+
+  function checks(machines, value) {
+    var show = mode2 === 'move' || (data.need_problems || []).indexOf(value) >= 0;
+    $('dlgNote').textContent = mode2 !== 'move' ? 'Vale no GLPI em cerca de um minuto.' : value === 'ure'
+      ? 'A URE precisa aprovar. Depois disso a escola recebe o relatório por e-mail.'
+      : 'As máquinas ficam Em manutenção até você confirmar o retorno na aba "Na assistência".';
+    say($('dlgMsg'), '');
+    $('checks').hidden = !show;
+    if (!show || $('checks').childElementCount) { return; }
+    var names = [];
+    machines.forEach(function (m) { ((data.checklists || {})[m.type] || []).forEach(function (p) { if (names.indexOf(p) < 0) { names.push(p); } }); });
+    // "Outro problema" sempre por último, mesmo com tipos misturados.
+    names.sort(function (a, b) { return (a === 'Outro problema') - (b === 'Outro problema'); });
+    $('checks').append(el('b', '', 'Qual é o problema? Marque um ou mais.'));
+    names.forEach(function (p) {
+      var l = el('label'), c = el('input'); c.type = 'checkbox'; c.value = p; l.append(c, p); $('checks').append(l);
+    });
   }
 
   $('loginForm').onsubmit = async function (e) {
@@ -343,18 +390,22 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   };
   $('dlgForm').onsubmit = async function (e) {
     e.preventDefault();
-    var status = document.querySelector('input[name=status]:checked');
+    var value = document.querySelector('input[name=status]:checked').value, label = $('send').textContent;
+    var marked = $('checks').hidden ? [] : Array.prototype.map.call(document.querySelectorAll('#checks input:checked'), function (c) { return c.value; });
+    if (!$('checks').hidden && !marked.length) { say($('dlgMsg'), 'Marque pelo menos um problema.'); return; }
     $('send').disabled = $('cancel').disabled = true; $('send').textContent = 'Enviando…'; say($('dlgMsg'), '');
     try {
-      var answer = await call({ action: 'change', token: token, status: status.value, reason: $('reason').value, items: target });
+      var answer = await call(mode2 === 'move' ? { action: 'transfer', token: token, uuid: moveId, kind: value, problems: marked, items: target }
+        : { action: 'change', token: token, status: value, problems: marked, back: mode2 === 'back', items: target });
       $('dlg').close(); selected = {}; update(answer);
-      var text = answer.done ? answer.done + (answer.done === 1 ? ' pedido enviado' : ' pedidos enviados') + ' para a URE. ' : '';
+      var n = answer.done, text = !n ? '' : mode2 === 'move' ? n + (n === 1 ? ' máquina' : ' máquinas') + (value === 'ure' ? ' enviada(s) para a URE aprovar. ' : ' a caminho da assistência técnica. ')
+        : n + (n === 1 ? ' status alterado. ' : ' status alterados. ');
       var bad = answer.problems.map(function (p) { return (p.name || 'Máquina') + ': ' + p.error; }).join(' ');
       say($('msg'), text + bad, bad ? '' : 'ok'); window.scrollTo(0, 0);
     } catch (error) {
       if (error.expired) { leave(error.message); } else { say($('dlgMsg'), error.message); }
     }
-    $('send').disabled = $('cancel').disabled = false; $('send').textContent = 'Enviar pedido';
+    $('send').disabled = $('cancel').disabled = false; $('send').textContent = label;
   };
   $('pass').onclick = function () {
     $('pForm').reset(); say($('pMsg'), ''); $('pCurBox').hidden = data.google; $('pCur').required = !data.google; $('pdlg').showModal();
@@ -376,11 +427,12 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('dlg').oncancel = function (e) { if ($('send').disabled) { e.preventDefault(); } };
   $('cancel').onclick = function () { $('dlg').close(); };
   $('clear').onclick = function () { selected = {}; render(); };
-  $('openMany').onclick = function () { ask(data.machines.filter(function (m) { return selected[m.id]; })); };
+  $('openMany').onclick = function () { ask(data.machines.filter(function (m) { return selected[m.id]; }), 'status'); };
+  $('openMove').onclick = function () { ask(data.machines.filter(function (m) { return selected[m.id]; }), 'move'); };
   $('more').onclick = function () { shown += PAGE; render(); };
-  $('search').oninput = $('cat').onchange = function () { shown = PAGE; render(); };
-  $('type').onchange = function () { shown = PAGE; options(); render(); };
+  $('search').oninput = $('type').onchange = function () { shown = PAGE; render(); };
   $('tabM').onclick = function () { tab('M'); };
+  $('tabT').onclick = function () { tab('T'); };
   $('tabR').onclick = function () { tab('R'); };
   // Lista é o padrão; a escolha fica guardada neste aparelho.
   function view(rows) {
@@ -443,7 +495,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   function aRows() {
     var words = plain($('aSearch').value).split(/\s+/).filter(Boolean), waiting = ['arriving', 'pending', 'approving', 'rejecting'];
     return A.requests.filter(function (r) {
-      var text = plain([r.school, r.name, r.by, r.status, r.reason, r.number].join(' '));
+      var text = plain([r.school, r.name, r.by, r.status, r.reason, r.number].concat(r.items || []).join(' '));
       return (waiting.indexOf(r.state) >= 0) === (aTab === 'P') && words.every(function (w) { return text.indexOf(w) >= 0; });
     });
   }
@@ -455,19 +507,19 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     var nodes = rows.map(function (r) {
       var box = el(r.state === 'pending' ? 'label' : 'div', 'req'), row = el('div', 'row'), left = el('div'), state = STATES[r.state] || [r.state, ''];
       box.style.display = 'block';
-      left.append(el('b', '', r.name || 'Máquina'), el('div', 'sub', r.school + (r.number ? ' · pedido #' + r.number : '')));
+      left.append(el('b', '', r.name || 'Máquina'), el('div', 'sub', r.school + (r.number ? (r.move ? ' · transferência #' : ' · pedido #') + r.number : '')));
       if (r.state === 'pending') {
         var c = el('input'); c.type = 'checkbox'; c.checked = !!aSel[r.uuid]; c.style.cssText = 'width:24px;height:24px;flex:none;accent-color:var(--pri)';
         c.setAttribute('aria-label', 'Selecionar pedido ' + r.number);
         c.onchange = function () { if (c.checked) { aSel[r.uuid] = true; } else { delete aSel[r.uuid]; } aBar(); };
         row.append(left, c);
       } else { row.append(left, el('span', 'pill ' + state[1], state[0])); }
-      box.append(row, el('p', '', r.from + ' → ' + r.status + (r.plugin ? ' (no plugin: ' + r.plugin + ')' : '')), el('p', '', r.reason));
+      box.append(row, el('p', '', r.move ? r.items.join('\n') : r.from + ' → ' + r.status + (r.plugin ? ' (no plugin: ' + r.plugin + ')' : '')), el('p', '', (r.move ? 'Problemas: ' : '') + r.reason));
       if (r.note) { box.append(el('p', 'msg info', r.note)); }
       box.append(el('div', 'note', r.by + ' · ' + r.via + ' · ' + date(r.at)));
       return box;
     });
-    $('aList').replaceChildren.apply($('aList'), nodes.length ? nodes : [el('div', 'empty', aTab === 'P' ? 'Nenhum pedido esperando.' : 'Nada decidido ainda.')]);
+    $('aList').replaceChildren.apply($('aList'), nodes.length ? nodes : [el('div', 'empty', aTab === 'P' ? 'Nenhuma transferência esperando.' : 'Nada decidido ainda.')]);
     aBar();
   }
   function aBar() { var n = Object.keys(aSel).length; $('aAction').hidden = !n || aTab !== 'P'; $('aCount').textContent = n + (n === 1 ? ' pedido' : ' pedidos'); }
@@ -476,7 +528,7 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
     if (n > 50) { say($('aMsg'), 'Escolha até 50 pedidos por vez.'); window.scrollTo(0, 0); return; }
     aApprove = approve; say($('aDlgMsg'), ''); $('aNote').value = '';
     $('aTitle').textContent = (approve ? 'Aprovar ' : 'Recusar ') + n + (n === 1 ? ' pedido' : ' pedidos');
-    $('aSub').textContent = approve ? 'O GLPI aplica o novo status em cerca de um minuto, no seu nome.' : 'A máquina continua como está e a escola vê o motivo.';
+    $('aSub').textContent = approve ? 'O GLPI aplica em cerca de um minuto, no seu nome. Transferência aprovada cria o card no Tralla e envia o relatório por e-mail.' : 'A máquina continua como está e a escola vê o motivo.';
     $('aNoteLabel').textContent = approve ? 'Observação para a escola (opcional)' : 'Motivo da recusa';
     $('aNote').required = !approve; $('aSend').textContent = approve ? 'Aprovar' : 'Recusar'; $('aDlg').showModal();
   }

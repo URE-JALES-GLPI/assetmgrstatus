@@ -70,6 +70,12 @@ namespace {
                     throw new RuntimeException('Duplicate entry');
                 }
             }
+            $this->last = count($this->t[$t] ?? []) + 1;
+            if (str_ends_with($t, '_remote_moves')) {
+                $v += ['tralla_cards_id' => 0, 'report_sent_at' => null, 'report_error' => '', 'report_to' => '', 'date_decision' => null];
+            } elseif (str_ends_with($t, '_move_items')) {
+                $v += ['status_back' => ''];
+            }
             $this->t[$t][] = $v + ['pushed_sha' => '', 'transfer_status' => null, 'id' => count($this->t[$t] ?? []) + 1];
             return true;
         }
@@ -86,6 +92,8 @@ namespace {
         }
         public function delete(string $t, array $w): bool { $this->t[$t] = array_values(array_filter($this->t[$t] ?? [], fn ($r) => !$this->match($r, $w))); return true; }
         public function tableExists(string $t): bool { return isset($this->t[$t]); }
+        private int $last = 0;
+        public function insertId(): int { return $this->last; }
         public function getAffectedRows(): int { return $this->affected; }
         public function beginTransaction(): void { $this->saved = $this->t; }
         public function commit(): void { $this->saved = null; }
@@ -96,10 +104,12 @@ namespace {
 
     require __DIR__ . '/../src/MaintenanceRecord.php';
     require __DIR__ . '/../src/RemoteStatus.php';
+    require __DIR__ . '/../src/RemoteMove.php';
 }
 
 namespace Test {
 
+    use GlpiPlugin\Assetmgrstatus\RemoteMove as M;
     use GlpiPlugin\Assetmgrstatus\RemoteStatus as R;
 
     $n = 0;
@@ -130,7 +140,7 @@ namespace Test {
         'glpi_states' => [['id' => 1, 'name' => 'Estoque'], ['id' => 9, 'name' => 'Ativo'], ['id' => 10, 'name' => 'Inativo'], ['id' => 16, 'name' => 'Manutenção'], ['id' => 30, 'name' => 'Não localizado']],
         'glpi_manufacturers' => [['id' => 1, 'name' => 'Positivo']],
         'glpi_assets_assetdefinitions' => [['id' => 2, 'system_name' => 'Notebook'], ['id' => 3, 'system_name' => 'Switch']],
-        'glpi_assets_assets' => [$asset(11, 1), $asset(12, 1), $asset(13, 1), $asset(14, 1, 1, 3), $asset(15, 1), $asset(16, 1), $asset(21, 2)],
+        'glpi_assets_assets' => [$asset(11, 1), $asset(12, 1), $asset(13, 1), $asset(14, 1, 1, 3), $asset(15, 1), $asset(16, 1), $asset(17, 1), $asset(21, 2)],
         $REC => [
             ['id' => 1, 'itemtype' => $TYPE, 'items_id' => 12, 'am_status' => 'manutencao', 'transfer_status' => 'transferido', 'date_mod' => '2026-01-01 00:00:00', 'components' => '[]', 'reason' => ''],
             ['id' => 2, 'itemtype' => $TYPE, 'items_id' => 13, 'am_status' => 'ativo', 'transfer_status' => null, 'date_mod' => '2026-01-01 00:00:00', 'components' => '{"screen":"trincada"}', 'reason' => 'antigo', 'users_id_tech' => 5, 'expected_return_date' => null],
@@ -165,7 +175,7 @@ namespace Test {
     $ok($l[0]['cie'] === '27054' && $l[0]['emails'] === 'um@educacao.sp.gov.br' && $l[0]['version'] !== $before[0]['version'], 'senha única mantém CIE e e-mails e derruba sessões');
 
     // Apps Script de mentira
-    $box = ['changes' => [], 'events' => [], 'passwords' => [], 'decisions' => []];
+    $box = ['changes' => [], 'events' => [], 'passwords' => [], 'decisions' => [], 'moves' => []];
     $adminData = null;
     $pushed = [];
     $fail = null;
@@ -185,7 +195,7 @@ namespace Test {
             $pushed[$b['entity']['id']] = $b['entity'];
         }
         if ($b['action'] === 'ack') {
-            foreach (['changes', 'events', 'passwords', 'decisions'] as $k) {
+            foreach (['changes', 'events', 'passwords', 'decisions', 'moves'] as $k) {
                 $box[$k] = array_values(array_filter($box[$k], fn ($c) => !in_array($c['uuid'], $b['uuids'], true)));
             }
         }
@@ -193,7 +203,7 @@ namespace Test {
     };
     $r = R::sync(true);
     $ids = array_column($pushed[1]['machines'], 'id');
-    $ok($r['pushed'] === 2 && $ids === [11, 12, 13, 15, 16], 'envia por escola só os tipos permitidos (sem switch)');
+    $ok($r['pushed'] === 2 && $ids === [11, 12, 13, 15, 16, 17], 'envia por escola só os tipos permitidos (sem switch)');
     $ok(array_column($pushed[2]['machines'], 'id') === [21], 'cada escola recebe só as máquinas dela');
     $ok($pushed[1]['machines'][1]['locked'] === true, 'transferência vai marcada');
     $ok(R::sync(true)['pushed'] === 0, 'sem mudança não reenvia');
@@ -225,7 +235,7 @@ namespace Test {
         return [];
     };
 
-    $c = $mk(1, 11);
+    $c = $mk(1, 17, 'Danificado', ['problems' => ['Tela quebrada ou com defeito', 'Lento ou travando', 'Inventado'], 'reason' => '']);
     $box['changes'] = [$c];
     $box['events'] = [['uuid' => bin2hex(random_bytes(16)), 'text' => 'EE Um: Ana entrou']];
     $fail = 'push';
@@ -235,8 +245,25 @@ namespace Test {
     $r = R::sync();
     $ok($r['received'] === 0 && count(array_filter($DB->t[R::REQUESTS], fn ($x) => $x['uuid'] === $c['uuid'])) === 1 && $box['changes'] === [], 'cron repetido não duplica e confirma');
     $ok(count($DB->t[R::LOGS]) === $logs, 'evento do log não duplica');
-    $ok($get($c['uuid'])['state'] === 'pending' && $DB->t[$HIST] === [] && $DB->t['glpi_assets_assets'][0]['states_id'] === 1, 'receber não muda o status: espera aprovação');
-    $ok(count($pushed[1]['requests']) === 1 && !isset($pushed[1]['requests'][0]['entity']), 'pedido volta para a página da escola');
+    $h = $DB->t[$HIST][0];
+    $ok($get($c['uuid'])['state'] === 'applied' && count($DB->t[$HIST]) === 1 && $DB->t['glpi_assets_assets'][6]['states_id'] === 10, 'mudança da escola aplica na hora, uma vez só');
+    $ok(json_decode($h['components'], true) === ['screen' => 'Tela quebrada ou com defeito'] && str_contains($h['reason'], 'Lento ou travando') && !str_contains($h['reason'], 'Inventado') && str_contains($h['reason'], 'Ana Souza'), 'checklist vira Componentes Afetados e histórico, sem itens inventados');
+    $ok($pushed[1]['machines'][5]['status'] === 'Danificado', 'a página recebe o novo status na mesma sincronização');
+    $x = $mk(1, 17, 'Disponível', ['reason' => '']);
+    R::ingest($x);
+    $ok($get($x['uuid'])['state'] === 'applied' && json_decode(end($DB->t[$HIST])['components'], true) === [], 'voltar para Disponível limpa os componentes');
+    R::sync(true);
+    $DB->t[$HIST] = [];
+    // Pedido guardado pela versão anterior, que esperava aprovação.
+    $pending = static function (array $c) use ($DB, $TYPE): void {
+        $DB->insert(R::REQUESTS, ['uuid' => $c['uuid'], 'entities_id' => $c['entity'], 'itemtype' => $TYPE, 'items_id' => $c['id'], 'item_name' => 'NB' . $c['id'], 'base' => $c['base'],
+            'status_from' => 'Disponível', 'status_to' => $c['status'], 'reason' => $c['reason'], 'requester' => $c['by'], 'via' => $c['via'], 'state' => 'pending', 'note' => '',
+            'users_id' => 0, 'date_request' => date('Y-m-d H:i:s')]);
+    };
+    $c = $mk(1, 11);
+    $pending($c);
+    R::sync(true);
+    $ok(count($pushed[1]['requests']) === 3 && !isset($pushed[1]['requests'][0]['entity']), 'histórico volta para a página da escola');
     $DB->lock = false;
     $ok($fails(fn () => R::sync()) !== '', 'duas sincronizações ao mesmo tempo não rodam');
     $DB->lock = true;
@@ -255,7 +282,7 @@ namespace Test {
     $ok(R::ingest(['uuid' => bin2hex(random_bytes(16)), 'status' => ['x'], 'reason' => ['y'], 'id' => '1', 'entity' => '1']) === true, 'campos de tipo errado não quebram');
 
     \Session::$rights = false;
-    $ok($fails(fn () => R::decide(1, true)) !== '' && $get($c['uuid'])['state'] === 'pending', 'sem permissão não aprova');
+    $ok($fails(fn () => R::decide($get($c['uuid'])['id'], true)) !== '' && $get($c['uuid'])['state'] === 'pending', 'sem permissão não aprova');
     \Session::$rights = true;
     $id = $get($c['uuid'])['id'];
     $ok(R::decide($id, true, 'ok') === 'applied', 'aprovar aplica');
@@ -265,26 +292,26 @@ namespace Test {
     $ok($fails(fn () => R::decide($id, true)) !== '' && count($DB->t[$HIST]) === 1, 'aprovar duas vezes não aplica de novo');
 
     $c = $mk(1, 13, 'Não localizado');
-    R::ingest($c);
+    $pending($c);
     R::decide($get($c['uuid'])['id'], true);
     $ok($DB->t['glpi_assets_assets'][2]['states_id'] === 30, 'Não localizado usa o estado próprio do GLPI');
     $ok(end($DB->t[$HIST])['components'] === '{"screen":"trincada"}' && $DB->t[$REC][1]['users_id_tech'] === 5, 'mantém Componentes Afetados e técnico');
 
     $c = $mk(1, 15);
-    R::ingest($c);
+    $pending($c);
     $DB->update('glpi_assets_assets', ['states_id' => 9], ['id' => 15]);
     $before = count($DB->t[$HIST]);
     $ok(R::decide($get($c['uuid'])['id'], true) === 'conflict' && count($DB->t[$HIST]) === $before && $DB->t['glpi_assets_assets'][4]['states_id'] === 9, 'mudou no GLPI antes de aprovar: conflito, nada gravado');
 
     R::sync(true);
     $c = $mk(1, 16);
-    R::ingest($c);
+    $pending($c);
     $DB->t[$REC][] = ['id' => 9, 'itemtype' => $TYPE, 'items_id' => 16, 'am_status' => 'ativo', 'transfer_status' => 'transferido', 'date_mod' => '', 'components' => ''];
     $ok(R::decide($get($c['uuid'])['id'], true) === 'invalid', 'entrou em transferência antes de aprovar: não aplica');
     array_pop($DB->t[$REC]);
 
     $c = $mk(1, 16);
-    R::ingest($c);
+    $pending($c);
     $DB->onInsert = static function (string $t) use ($HIST): void {
         if ($t === $HIST) {
             throw new \RuntimeException('banco caiu');
@@ -313,7 +340,7 @@ namespace Test {
     R::saveOwnAdmin('Leo', 'Leo', 'senha-bem-grande');
     $DB->insert(R::ADMINS, ['users_id' => 8, 'login' => 'oito', 'name' => '', 'salt' => 'x', 'hash' => 'x', 'version' => 'v8']);
     $c = $mk(1, 16, 'Danificado', ['base' => $base(16)]);
-    R::ingest($c);
+    $pending($c);
     R::sync(true);
     $ok(array_column($adminData['admins'], 'login') === ['leo'] && $adminData['admins'][0]['hash'] !== 'senha-bem-grande', 'só vai para a página quem tem permissão');
     $ok($adminData['requests'][0]['uuid'] === $c['uuid'] && $adminData['requests'][0]['school'] === 'EE Um', 'URE recebe o pedido com a escola');
@@ -343,6 +370,136 @@ namespace Test {
     R::removeAdmin(7);
     $ok(R::admin(7) === null, 'acesso da URE removido');
 
+    // Transferências
+    R::sync(true);
+    $mails = [];
+    $cards = [];
+    $open  = true;
+    $mailFail = false;
+    $cardFail = false;
+    M::$mailer = function (array $to, array $data) use (&$mails, &$mailFail): void {
+        if ($mailFail) {
+            throw new \RuntimeException('smtp fora');
+        }
+        $mails[] = [$to, $data];
+    };
+    M::$cardMaker = function (int $ent, array $assets, string $text, int $author) use (&$cards, &$cardFail): int {
+        if ($cardFail) {
+            throw new \RuntimeException('Tralla fora');
+        }
+        $cards[] = [$ent, $assets, $text, $author];
+        return 900 + count($cards);
+    };
+    M::$cardOpen = function (string $t, int $i) use (&$open): ?bool { return $open; };
+    $DB->t['glpi_plugin_tralla_entity_contacts'] = [['entities_id' => 1, 'type' => 'email', 'value' => 'Escola@x.gov.br'], ['entities_id' => 2, 'type' => 'email', 'value' => 'outra@x.gov.br']];
+    $DB->update(R::SETTINGS, ['report_emails' => "a@x.gov.br\nb@x.gov.br"], ['id' => 1]);
+    $mv = static fn (int $ent, array $ids, string $kind, array $x = []): array => $x + ['uuid' => bin2hex(random_bytes(16)), 'entity' => $ent, 'kind' => $kind,
+        'items' => array_map(fn ($i) => ['id' => $i, 'base' => $base($i)], $ids), 'problems' => ['Não liga', 'Tela quebrada ou com defeito'], 'by' => 'Ana Souza', 'via' => 'CIE 27054', 'at' => gmdate('c')];
+    $gm = static function (string $uuid) use ($DB): array {
+        foreach ($DB->t[M::MOVES] as $r) {
+            if ($r['uuid'] === $uuid) {
+                return $r;
+            }
+        }
+        return [];
+    };
+    $state = static fn (int $id): int => (int) $DB->t['glpi_assets_assets'][array_search($id, array_column($DB->t['glpi_assets_assets'], 'id'), true)]['states_id'];
+    foreach (['outra escola' => $mv(2, [17], 'ure'), 'destino inventado' => $mv(1, [17], 'casa'), 'sem problema' => $mv(1, [17], 'ure', ['problems' => ['x']]),
+        'em transferência' => $mv(1, [12], 'tech'), 'conflito' => $mv(1, [17], 'ure', ['items' => [['id' => 17, 'base' => 'velho']]]), 'malformada' => $mv(1, [17], 'ure', ['items' => ['x', ['id' => []]], 'problems' => 'y'])] as $label => $x) {
+        M::ingest($x);
+        $ok($gm($x['uuid'])['state'] === 'invalid' && M::items($gm($x['uuid'])['id']) === [], 'transferência não aceita: ' . $label);
+    }
+    $before = $state(17);
+    $u = $mv(1, [17, 16], 'ure');
+    $box['moves'] = [$u, $u];
+    R::sync();
+    $m = $gm($u['uuid']);
+    $ok($m['state'] === 'pending' && $box['moves'] === [] && count(M::items($m['id'])) === 2 && $state(17) === $before && $cards === [], 'transferência para a URE espera aprovação, sem mudar nada');
+    $ms = array_column($pushed[1]['machines'], null, 'id');
+    $ok($ms[17]['locked'] && $ms[17]['move'] === 'waiting', 'máquina fica travada na página enquanto espera');
+    $x = $mk(1, 17, 'Disponível');
+    R::ingest($x);
+    $x2 = $mv(1, [17], 'tech');
+    M::ingest($x2);
+    $ok($get($x['uuid'])['state'] === 'invalid' && $gm($x2['uuid'])['state'] === 'invalid', 'máquina esperando não muda nem transfere de novo');
+    \Session::$rights = false;
+    $ok($fails(fn () => M::decide($m['id'], true)) !== '' && $gm($u['uuid'])['state'] === 'pending', 'sem permissão não aprova transferência');
+    \Session::$rights = true;
+    $cardFail = true;
+    $hist = count($DB->t[$HIST]);
+    $ok($fails(fn () => M::decide($m['id'], true)) === 'Tralla fora' && $gm($u['uuid'])['state'] === 'pending' && count($DB->t[$HIST]) === $hist && $state(17) === $before, 'Tralla fora do ar: nada aplicado, continua esperando');
+    $cardFail = false;
+    $mailFail = true;
+    $ok(M::decide($m['id'], true, 'podem trazer') === 'applied' && count($cards) === 1 && array_column($cards[0][1], 'id') === [17, 16] && $cards[0][0] === 1 && $cards[0][3] === 7, 'aprovar cria um card com todas as máquinas');
+    $ok($state(17) === 16 && $DB->t['glpi_assets_assets'][6]['entities_id'] === 1, 'máquina fica Em manutenção e continua na escola');
+    $ok($gm($u['uuid'])['report_error'] === 'smtp fora' && $gm($u['uuid'])['state'] === 'applied', 'e-mail que falha não desfaz a aprovação');
+    $ok($fails(fn () => M::decide($m['id'], true)) !== '' && count($cards) === 1, 'aprovar duas vezes não cria dois cards');
+    $mailFail = false;
+    R::sync(true);
+    $ok($mails === [], 'reenvio espera 10 minutos');
+    $DB->update(M::MOVES, ['report_tried_at' => date('Y-m-d H:i:s', time() - 700)], ['id' => $m['id']]);
+    R::sync(true);
+    R::sync(true);
+    $ok(count($mails) === 1 && $mails[0][0] === ['escola@x.gov.br', 'a@x.gov.br', 'b@x.gov.br'] && count($mails[0][1]['items']) === 2, 'relatório reenviado uma vez, para a escola e os e-mails fixos');
+    $ms = array_column($pushed[1]['machines'], null, 'id');
+    $ok($ms[17]['move'] === 'ure' && $ms[17]['where'] === 'Na URE' && $ms[17]['status'] === 'Em manutenção', 'página mostra a máquina na URE');
+    $x = $mk(1, 17, 'Disponível', ['back' => true]);
+    R::ingest($x);
+    $ok($get($x['uuid'])['state'] === 'invalid', 'escola não confirma retorno do que está na URE');
+    $open = null;
+    R::sync(true);
+    $ok(M::items($m['id'])[0]['status'] === 'out', 'sem resposta do Tralla a máquina continua travada');
+    $open = false;
+    R::sync(true);
+    $ms = array_column($pushed[1]['machines'], null, 'id');
+    $ok($gm($u['uuid'])['state'] === 'done' && !$ms[17]['locked'], 'card concluído destrava a máquina');
+    $u = $mv(1, [17], 'ure');
+    M::ingest($u);
+    $ok(M::decide($gm($u['uuid'])['id'], false, 'não precisa') === 'rejected' && count($cards) === 1 && !isset(M::openItems()[$TYPE . '#17']), 'recusar destrava e não cria card');
+    R::sync(true);
+    $u = $mv(1, [17], 'ure');
+    M::ingest($u);
+    $DB->update('glpi_assets_assets', ['states_id' => 9], ['id' => 17]);
+    $ok(M::decide($gm($u['uuid'])['id'], true) === 'conflict' && count($cards) === 1, 'máquina mudou antes de aprovar: conflito, sem card');
+    R::sync(true);
+    $u = $mv(1, [17, 16], 'tech');
+    $box['moves'] = [$u];
+    R::sync();
+    $m = $gm($u['uuid']);
+    $ok($m['state'] === 'applied' && $state(17) === 16 && count($cards) === 1 && count($mails) === 1, 'assistência técnica vale na hora, sem card nem e-mail');
+    $ms = array_column($pushed[1]['machines'], null, 'id');
+    $ok($ms[17]['move'] === 'tech' && $ms[17]['locked'], 'página mostra a máquina na assistência');
+    $x = $mk(1, 17, 'Danificado', ['back' => true, 'problems' => [], 'reason' => '']);
+    R::ingest($x);
+    $ok($get($x['uuid'])['state'] === 'invalid', 'retorno Danificado sem checklist não vale');
+    $x = $mk(1, 17, 'Disponível', ['back' => true, 'reason' => '']);
+    R::ingest($x);
+    $ok($get($x['uuid'])['state'] === 'applied' && $state(17) === 9 && $gm($u['uuid'])['state'] === 'applied', 'retorno confirmado aplica o status do aparelho');
+    $x = $mk(1, 17, 'Disponível', ['back' => true, 'reason' => '']);
+    R::ingest($x);
+    $ok($get($x['uuid'])['state'] === 'invalid', 'retorno repetido não vale');
+    R::ingest($mk(1, 16, 'Não localizado', ['back' => true, 'reason' => '']));
+    $ok($gm($u['uuid'])['state'] === 'done', 'todos de volta: transferência concluída');
+    // URE decide transferência pela página
+    $open = true;
+    $DB->insert(R::ADMINS, ['users_id' => 7, 'login' => 'leo', 'name' => '', 'salt' => 'x', 'hash' => 'x', 'version' => 'v7']);
+    R::sync(true);
+    $u = $mv(1, [17], 'ure');
+    M::ingest($u);
+    R::sync(true);
+    $ok($adminData['requests'][0]['uuid'] === $u['uuid'] && $adminData['requests'][0]['move'] === true, 'URE vê a transferência na página');
+    \Session::$user = 0;
+    $box['decisions'] = [['uuid' => bin2hex(random_bytes(16)), 'request' => $u['uuid'], 'approve' => true, 'note' => '', 'user' => 8, 'version' => 'v8']];
+    R::sync();
+    $ok($gm($u['uuid'])['state'] === 'pending' && count($cards) === 1, 'usuário sem permissão não aprova transferência pela página');
+    $box['decisions'] = [['uuid' => bin2hex(random_bytes(16)), 'request' => $u['uuid'], 'approve' => true, 'note' => '', 'user' => 7, 'version' => 'v7']];
+    R::sync();
+    $ok($gm($u['uuid'])['state'] === 'applied' && count($cards) === 2 && $cards[1][3] === 7 && count($mails) === 2, 'aprovar pela página cria card e envia relatório');
+    \Session::$user = 7;
+    R::removeAdmin(7);
+    R::sync(true);
+
+
     // Tralla
     $ok(R::applyFromTralla('Computer', 11, 'manutencao', 'x') === null && R::assetInfo('Computer', 11) === null, 'Tralla: computador nativo fica de fora');
     $hist = count($DB->t[$HIST]);
@@ -352,7 +509,7 @@ namespace Test {
     $ok(R::applyFromTralla($TYPE, 12, 'ativo', 'x') === false, 'Tralla: não passa por cima de transferência');
     R::sync(true);
     $c = $mk(1, 11, 'Danificado');
-    R::ingest($c);
+    $pending($c);
     $info = R::assetInfo($TYPE, 11);
     $ok($info['status'] === 'Ativo' && $info['request']['status'] === 'Danificado' && $info['request']['url'] !== '', 'Tralla: card vê status e pedido da escola');
     \Session::$rights = false;
@@ -362,7 +519,7 @@ namespace Test {
     $ok(R::decide($get($c['uuid'])['id'], true) === 'conflict', 'Tralla mudou antes de aprovar: conflito');
 
     $c = $mk(2, 21);
-    R::ingest($c);
+    $pending($c);
     $DB->update('glpi_assets_assets', ['entities_id' => 1], ['id' => 21]);
     $ok(R::decide($get($c['uuid'])['id'], true) === 'invalid', 'máquina trocou de escola antes de aprovar: não aplica');
     $login = static fn (): array => $DB->t[R::LOGINS][0];

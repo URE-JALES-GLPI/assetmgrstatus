@@ -3,6 +3,7 @@
 include('../../../inc/includes.php');
 
 use GlpiPlugin\Assetmgrstatus\MaintenanceRecord;
+use GlpiPlugin\Assetmgrstatus\RemoteMove;
 use GlpiPlugin\Assetmgrstatus\RemoteStatus;
 
 Session::checkLoginUser();
@@ -23,6 +24,19 @@ $flash = static function (string $text, int $type = INFO) use ($h): void {
     Session::addMessageAfterRedirect($h($text), false, $type);
 };
 $passwords = []; // Mostradas uma única vez, na resposta do próprio envio.
+
+if (isset($_GET['report'])) {
+    $data = RemoteMove::data((int) $_GET['report']);
+    if ($data === null || (int) $data['move']['tralla_cards_id'] === 0) {
+        Html::redirect($base);
+        exit;
+    }
+    $pdf = RemoteMove::pdf($data);
+    header('Content-Type: application/pdf');
+    header('Content-Disposition: inline; filename="transferencia-' . (int) $_GET['report'] . '.pdf"');
+    echo $pdf;
+    exit;
+}
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     ams_check_csrf($_POST);
@@ -53,6 +67,28 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $flash(($count['conflict'] + $count['invalid']) . ' pedido(s) não aplicado(s): a máquina mudou no GLPI ou está em transferência.', WARNING);
             }
             $tab = 'requests';
+        } elseif ($action === 'move') {
+            $approve = ($_POST['decision'] ?? '') === 'approve';
+            $note    = trim((string) ($_POST['note'] ?? ''));
+            if (!$approve && $note === '') {
+                throw new RuntimeException('Escreva o motivo da recusa: a escola vai ver.');
+            }
+            $state = RemoteMove::decide((int) ($_POST['id'] ?? 0), $approve, $note);
+            $move  = RemoteMove::get((int) $_POST['id']);
+            $flash(['applied' => 'Transferência aprovada: card criado no Tralla.', 'rejected' => 'Transferência recusada.'][$state]
+                ?? 'Transferência não aplicada: as máquinas mudaram no GLPI.', $state === 'conflict' ? WARNING : INFO);
+            if ($state === 'applied') {
+                $flash((string) $move['report_error'] === '' ? 'Relatório enviado para ' . $move['report_to'] . '.'
+                    : 'O relatório não foi enviado (' . $move['report_error'] . '). A tarefa automática tenta de novo.', (string) $move['report_error'] === '' ? INFO : WARNING);
+            }
+        } elseif ($action === 'report') {
+            $ok   = RemoteMove::sendReport((int) ($_POST['id'] ?? 0));
+            $move = RemoteMove::get((int) ($_POST['id'] ?? 0));
+            $flash($ok ? 'Relatório enviado para ' . $move['report_to'] . '.' : 'Não enviado: ' . ($move['report_error'] ?? ''), $ok ? INFO : ERROR);
+        } elseif ($action === 'report_config') {
+            $tab = 'config';
+            RemoteStatus::saveReportSettings((string) ($_POST['report_emails'] ?? ''), (int) ($_POST['tralla_board'] ?? 0));
+            $flash('Configuração do relatório salva.');
         } elseif ($action === 'sync') {
             $r = RemoteStatus::sync(true);
             $flash($r['received'] . ' pedido(s) recebido(s), ' . $r['pushed'] . ' escola(s) atualizada(s) na página.');
@@ -207,10 +243,48 @@ $form     = static function (string $action, string $class = '', string $extra =
             . preg_replace('/Asset$/', '', basename(str_replace('\\', '/', (string) $r['itemtype'])))
             . '&id=' . (int) $r['items_id']) . '">' . $name . '</a>';
     };
+    $moves = iterator_to_array($DB->request(['FROM' => RemoteMove::MOVES, 'WHERE' => ['state' => 'pending'], 'ORDER' => ['id ASC']]), false);
+    $done  = iterator_to_array($DB->request(['FROM' => RemoteMove::MOVES, 'WHERE' => ['NOT' => ['state' => 'pending']], 'ORDER' => ['id DESC'], 'LIMIT' => 50]), false);
     ?>
+    <div class="amr-box">
+        <h3>Transferências para a URE aguardando aprovação</h3>
+        <?php if ($moves === []): ?><p class="amr-muted" style="margin:8px 0 0">Nenhuma transferência esperando.</p><?php endif; ?>
+        <?php foreach ($moves as $m): $items = RemoteMove::items((int) $m['id']); ?>
+        <?= $form('move', '', 'style="border-top:1px solid var(--amr-line);padding:12px 0"') ?><input type="hidden" name="id" value="<?= (int) $m['id'] ?>">
+            <b>#<?= (int) $m['id'] ?> · <?= $h($logins[(int) $m['entities_id']]['entity_name'] ?? '') ?></b> · <?= count($items) ?> equipamento(s)<br>
+            <small><?= $h($m['requester']) ?> · <?= $h($m['via']) ?> · <?= $date($m['date_request']) ?></small>
+            <ul style="margin:6px 0"><?php foreach ($items as $i): ?><li><?= $h($i['item_name']) ?> <small><?= $h(trim($i['category'] . ' · ' . $i['serial'], ' ·')) ?></small></li><?php endforeach; ?></ul>
+            <div><b>Problemas:</b> <?= $h($m['reason']) ?></div>
+            <?php if ((string) $m['note'] !== ''): ?><small><?= $h($m['note']) ?></small><?php endif; ?>
+            <div class="amr-bar"><input type="text" class="form-control" name="note" maxlength="300" placeholder="Observação (obrigatória ao recusar)" aria-label="Observação para a escola">
+                <button class="btn btn-success" name="decision" value="approve"><i class="ti ti-check"></i>&nbsp;Aprovar e criar card</button>
+                <button class="btn btn-outline-danger" name="decision" value="reject"><i class="ti ti-x"></i>&nbsp;Recusar</button></div>
+        </form>
+        <?php endforeach; ?>
+    </div>
+    <div class="amr-box">
+        <h3>Últimas transferências</h3>
+        <?php if ($done === []): ?><p class="amr-muted" style="margin:8px 0 0">Nada por aqui ainda.</p><?php else: ?>
+        <div class="amr-scroll"><table>
+            <tr><th>Nº</th><th>Escola</th><th>Destino</th><th>Equipamentos</th><th>Quem pediu</th><th>Situação</th><th>Relatório</th></tr>
+            <?php foreach ($done as $m): ?>
+            <tr><td>#<?= (int) $m['id'] ?><br><small><?= $date($m['date_request']) ?></small></td><td><?= $h($logins[(int) $m['entities_id']]['entity_name'] ?? '') ?></td>
+                <td><?= $h(RemoteMove::KINDS[$m['kind']] ?? '') ?></td>
+                <td><?php foreach (RemoteMove::items((int) $m['id']) as $i): ?><div><?= $h($i['item_name']) ?> <small><?= $h(['waiting' => 'aguardando', 'out' => 'fora', 'back' => 'voltou' . ($i['status_back'] !== '' ? ': ' . $i['status_back'] : ''), 'dropped' => 'não foi'][$i['status']] ?? '') ?></small></div><?php endforeach; ?></td>
+                <td><?= $h($m['requester']) ?></td>
+                <td><span class="amr-pill <?= $h($m['state']) ?>"><?= $h(RemoteStatus::STATES[$m['state']] ?? $m['state']) ?></span><?php if ((string) $m['note'] !== ''): ?><br><small><?= $h($m['note']) ?></small><?php endif; ?></td>
+                <td><?php if ((int) $m['tralla_cards_id'] > 0): ?><a href="<?= $h($base) ?>?report=<?= (int) $m['id'] ?>" target="_blank">Ver PDF</a><br>
+                    <small><?= $m['report_sent_at'] ? 'Enviado para ' . $h($m['report_to']) : 'Não enviado: ' . $h($m['report_error']) ?></small>
+                    <button type="submit" class="btn btn-sm btn-link" form="amr-report-<?= (int) $m['id'] ?>">Enviar de novo</button><?php else: ?>—<?php endif; ?></td></tr>
+            <?php endforeach; ?>
+        </table></div>
+        <?php foreach ($done as $m): if ((int) $m['tralla_cards_id'] > 0): ?><?= $form('report', '', 'id="amr-report-' . (int) $m['id'] . '"') ?><input type="hidden" name="id" value="<?= (int) $m['id'] ?>"></form><?php endif; endforeach; ?>
+        <?php endif; ?>
+    </div>
+    <?php if ($rows !== []): ?>
     <?= $form('decide') ?>
     <div class="amr-box">
-        <h3>Aguardando aprovação</h3>
+        <h3>Pedidos de status antigos, aguardando aprovação</h3>
         <?php if ($rows === []): ?><p class="amr-muted" style="margin:8px 0 0">Nenhum pedido esperando.</p><?php else: ?>
         <div class="amr-scroll"><table>
             <tr><th><input type="checkbox" aria-label="Selecionar todos" onclick="document.querySelectorAll('.amr-id').forEach(c=>c.checked=this.checked)"></th><th>Máquina</th><th>Escola</th><th>Mudança</th><th>Motivo</th><th>Quem pediu</th></tr>
@@ -233,8 +307,9 @@ $form     = static function (string $action, string $class = '', string $extra =
         <?php endif; ?>
     </div>
     </form>
+    <?php endif; ?>
     <div class="amr-box">
-        <h3>Últimos pedidos decididos</h3>
+        <h3>Últimas mudanças de status</h3>
         <?php if ($old === []): ?><p class="amr-muted" style="margin:8px 0 0">Nada por aqui ainda.</p><?php else: ?>
         <div class="amr-scroll"><table>
             <tr><th>Pedido</th><th>Máquina</th><th>Escola</th><th>Mudança</th><th>Quem pediu</th><th>Resultado</th></tr>
@@ -332,6 +407,22 @@ $form     = static function (string $action, string $class = '', string $extra =
         <button class="btn btn-primary"><i class="ti ti-device-floppy"></i>&nbsp;Salvar</button>
         </form>
         <div class="amr-bar"><?= $form('test') ?><button class="btn btn-outline-secondary"><i class="ti ti-plug"></i>&nbsp;Testar conexão</button></form></div>
+    </div>
+
+    <div class="amr-box">
+        <?= $form('report_config') ?>
+        <h3>Transferência para a URE</h3>
+        <p class="amr-muted">Ao aprovar, cria um card no Tralla e envia o relatório em PDF para os contatos da escola (Contatos do Tralla) e para os e-mails abaixo.</p>
+        <label class="form-label" for="amr-report">E-mails que recebem todo relatório, um por linha</label>
+        <textarea class="form-control mb-3" id="amr-report" name="report_emails" rows="3"><?= $h($settings['report_emails'] ?? '') ?></textarea>
+        <label class="form-label" for="amr-board">Quadro do Tralla</label>
+        <select class="form-select mb-3" id="amr-board" name="tralla_board">
+            <?php foreach ($DB->tableExists('glpi_plugin_tralla_boards') ? $DB->request(['FROM' => 'glpi_plugin_tralla_boards', 'WHERE' => ['type' => 'maintenance']]) : [] as $b): ?>
+            <option value="<?= (int) $b['id'] ?>" <?= (int) $b['id'] === (int) ($settings['tralla_board'] ?? 1) ? 'selected' : '' ?>><?= $h($b['name']) ?></option>
+            <?php endforeach; ?>
+        </select>
+        <button class="btn btn-primary"><i class="ti ti-device-floppy"></i>&nbsp;Salvar</button>
+        </form>
     </div>
 
 <?php else: ?>

@@ -1,8 +1,11 @@
 # Página das escolas (Google Apps Script)
 
-Cada escola entra com o login dela, vê só as máquinas dela e pede a mudança de status. O pedido
-chega no GLPI em cerca de um minuto e só vale depois de aprovado em **Inventário → Escolas**. O GLPI
-é quem chama o Google: nada precisa ser aberto na rede.
+Cada escola entra com o login dela, vê só as máquinas dela e muda o status, que vale no GLPI em cerca
+de um minuto. Também transfere máquinas: para a **URE** (espera aprovação; aprovada, cria o card no
+Tralla e envia o relatório por e-mail) ou para a **Assistência Técnica** (fica Em manutenção até a
+escola confirmar o retorno). O GLPI é quem chama o Google: nada precisa ser aberto na rede.
+
+Em **Escolas → Configuração → Transferência para a URE**, informe os e-mails do relatório e o quadro.
 
 ## Publicar
 

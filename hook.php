@@ -338,6 +338,43 @@ function plugin_assetmgrstatus_schema(): bool
             UNIQUE KEY `uuid` (`uuid`),
             KEY `date_creation` (`date_creation`)",
     ];
+    $remote['moves'] = "
+            `uuid`            CHAR(32)     NOT NULL,
+            `entities_id`     INT {$sign}  NOT NULL DEFAULT '0',
+            `kind`            VARCHAR(10)  NOT NULL DEFAULT '',
+            `reason`          TEXT DEFAULT NULL,
+            `requester`       VARCHAR(255) NOT NULL DEFAULT '',
+            `via`             VARCHAR(255) NOT NULL DEFAULT '',
+            `state`           VARCHAR(20)  NOT NULL DEFAULT 'pending',
+            `note`            VARCHAR(500) NOT NULL DEFAULT '',
+            `users_id`        INT {$sign}  NOT NULL DEFAULT '0',
+            `tralla_cards_id` INT {$sign}  NOT NULL DEFAULT '0',
+            `report_to`       VARCHAR(1000) NOT NULL DEFAULT '',
+            `report_error`    VARCHAR(500) NOT NULL DEFAULT '',
+            `report_sent_at`  TIMESTAMP NULL DEFAULT NULL,
+            `report_tried_at` TIMESTAMP NULL DEFAULT NULL,
+            `date_request`    TIMESTAMP NULL DEFAULT NULL,
+            `date_creation`   TIMESTAMP NULL DEFAULT NULL,
+            `date_decision`   TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`),
+            UNIQUE KEY `uuid` (`uuid`),
+            KEY `state` (`state`),
+            KEY `entities_id` (`entities_id`)";
+    $remote['move_items'] = "
+            `moves_id`    INT {$sign}  NOT NULL DEFAULT '0',
+            `itemtype`    VARCHAR(100) NOT NULL DEFAULT '',
+            `items_id`    INT {$sign}  NOT NULL DEFAULT '0',
+            `item_name`   VARCHAR(255) NOT NULL DEFAULT '',
+            `serial`      VARCHAR(255) NOT NULL DEFAULT '',
+            `category`    VARCHAR(255) NOT NULL DEFAULT '',
+            `base`        VARCHAR(24)  NOT NULL DEFAULT '',
+            `status`      VARCHAR(20)  NOT NULL DEFAULT 'waiting',
+            `status_back` VARCHAR(50)  NOT NULL DEFAULT '',
+            `date_back`   TIMESTAMP NULL DEFAULT NULL,
+            PRIMARY KEY (`id`),
+            KEY `moves_id` (`moves_id`),
+            KEY `items_id` (`items_id`),
+            KEY `status` (`status`)";
     $remote['admins'] = "
             `users_id`   INT {$sign}  NOT NULL DEFAULT '0',
             `login`      VARCHAR(255) NOT NULL DEFAULT '',
@@ -356,6 +393,8 @@ function plugin_assetmgrstatus_schema(): bool
         }
     }
     plugin_assetmgrstatus_add_columns('glpi_plugin_assetmgrstatus_remote_settings', [
+        'report_emails' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `report_emails` TEXT DEFAULT NULL",
+        'tralla_board' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `tralla_board` INT {$sign} NOT NULL DEFAULT '1'",
         'admin_sha' => "ALTER TABLE `glpi_plugin_assetmgrstatus_remote_settings` ADD COLUMN `admin_sha` VARCHAR(64) NOT NULL DEFAULT ''",
     ]);
 
@@ -449,6 +488,8 @@ function plugin_assetmgrstatus_uninstall(): bool
         'glpi_plugin_assetmgrstatus_remote_requests',
         'glpi_plugin_assetmgrstatus_remote_logs',
         'glpi_plugin_assetmgrstatus_remote_admins',
+        'glpi_plugin_assetmgrstatus_remote_moves',
+        'glpi_plugin_assetmgrstatus_remote_move_items',
     ] as $table) {
         if ($DB->tableExists($table)) {
             $DB->doQuery("DROP TABLE `{$table}`");
