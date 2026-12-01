@@ -10,7 +10,10 @@ Em **Escolas → Configuração → Transferência para a URE**, informe os e-ma
 ## Inventários, termo e painel
 
 - **Inventários:** em **Sou da URE**, abra uma escola e veja a página como a escola vê. O que for feito vale no nome da pessoa da URE.
-- **Inservível:** só a URE tira a máquina desse status.
+- **Busca em todas as escolas, resumo e histórico da máquina:** em **Inventários**, só para a URE.
+- **Excel e impressão:** saem com o filtro que estiver na tela.
+- **Sincronização parada:** depois de 15 minutos sem o GLPI buscar, a página avisa.
+- **Inservível:** só a URE tira a máquina desse status, na página (com confirmação) ou no GLPI.
 - **Retirada:** quando o card do Tralla entra na Retirada, a escola recebe um e-mail (uma vez por máquina).
 - **Termo no Assignat-ure:** cadastre uma fonte genérica com identificador `transferencia`, usando a URL e o token de
   **Escolas → Configuração**. Cada transferência aprovada vira um pedido de assinatura.

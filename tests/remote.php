@@ -684,7 +684,25 @@ namespace Test {
     $u = $mv(1, [16], 'tech', ['user' => 7, 'version' => 'v7', 'by' => 'Leo', 'via' => 'URE']);
     M::ingest($u);
     $ok($gm($u['uuid'])['state'] === 'applied' && end($DB->t[$HIST])['users_id'] === 7, 'transferência feita pela URE vale no nome da pessoa');
+    $hist = json_decode((string) json_encode(array_values((array) $pushed[1]['history'])), true);
+    $ok($hist !== [] && max(array_map('count', $hist)) <= 8 && isset($hist[0][0]['to'], $hist[0][0]['text'], $hist[0][0]['by'], $hist[0][0]['at']), 'histórico de cada máquina vai para a página, no máximo 8');
     M::undo($gm($u['uuid'])['id']);
+    $was15 = $state(15);
+    $DB->t['glpi_states'][] = ['id' => 77, 'name' => 'Inservível'];
+    $DB->update('glpi_assets_assets', ['states_id' => 77], ['id' => 15]);
+    if (R::machine(15)['status'] === R::LOCKED_STATUS && !R::machine(15)['locked']) {
+        foreach ([[], ['unlock' => true], ['user' => 7, 'version' => 'v7'], ['user' => 7, 'version' => 'velha', 'unlock' => true], ['user' => 7, 'version' => 'v7', 'unlock' => 1]] as $bad) {
+            $x = $mk(1, 15, 'Disponível', ['base' => R::machine(15)['base'], 'problems' => [], 'reason' => ''] + $bad);
+            R::ingest($x);
+            $ok($get($x['uuid'])['state'] === 'invalid' && R::machine(15)['status'] === R::LOCKED_STATUS, 'Inservível não sai sem a URE confirmar');
+        }
+        $x = $mk(1, 15, 'Disponível', ['base' => R::machine(15)['base'], 'problems' => [], 'reason' => '', 'user' => 7, 'version' => 'v7', 'unlock' => true]);
+        R::ingest($x);
+        $ok($get($x['uuid'])['state'] === 'applied' && R::machine(15)['status'] === 'Disponível', 'URE tira de Inservível confirmando');
+    } else {
+        $ok(false, 'máquina 15 devia estar Inservível e livre');
+    }
+    $DB->update('glpi_assets_assets', ['states_id' => $was15], ['id' => 15]);
     $u = $mv(1, [16], 'tech');
     M::ingest($u);
     $DB->update(M::MOVES, ['date_request' => date('Y-m-d H:i:s', time() - 40 * 86400)], ['uuid' => $u['uuid']]);

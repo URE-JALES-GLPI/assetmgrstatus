@@ -48,6 +48,7 @@ class RemoteStatus extends CommonGLPI
     public const SCHOOL_STATUSES = ['Disponível', 'Chamado aberto', 'Danificado', 'Não localizado'];
     /** Só a URE tira uma máquina daqui. */
     public const LOCKED_STATUS   = 'Inservível';
+    private const HISTORY_ITEMS  = 8;
     public const NEED_PROBLEMS   = ['Chamado aberto', 'Danificado'];
 
     /**
@@ -839,7 +840,9 @@ class RemoteStatus extends CommonGLPI
             $problem = $back && $move === 0 && $machine !== null && $machine['entities_id'] === $entityId
                 ? ['invalid', 'A máquina não está na assistência técnica.']
                 : self::problem($machine, $entityId, self::text($change['base'] ?? '', 24), $move);
-            if ($problem === null && !$back && $machine['status'] === self::LOCKED_STATUS) {
+            // A URE pode, se confirmou na página que a máquina estava Inservível.
+            $unlock = $userId > 0 && ($change['unlock'] ?? false) === true;
+            if ($problem === null && !$back && !$unlock && $machine['status'] === self::LOCKED_STATUS) {
                 $problem = ['invalid', 'A máquina está Inservível: só a URE pode mudar.'];
             }
         }
@@ -871,7 +874,7 @@ class RemoteStatus extends CommonGLPI
             if ($problem === null) {
                 $error = $back ? RemoteMove::ingestReturn($change, $machine, $sheet, $problems) : null;
                 // Voltou da assistência, mas a URE já deu como inservível: confirma só o retorno.
-                if ($error === null && $machine['status'] === self::LOCKED_STATUS) {
+                if ($error === null && $back && $machine['status'] === self::LOCKED_STATUS) {
                     $DB->update(self::REQUESTS, ['note' => 'Retorno confirmado. Continua Inservível.'], ['id' => $row['id']]);
                 } elseif ($error === null && !self::apply($row, $machine, '', $userId, $problems)) {
                     $error = 'O plugin não aceitou a mudança (máquina em transferência).';
@@ -1121,12 +1124,47 @@ class RemoteStatus extends CommonGLPI
         return $data;
     }
 
+    /**
+     * Últimas mudanças de cada máquina, para a URE ver na página.
+     * @return array<string, array<int, array<string, mixed>>> "itemtype#id" => mudanças, da mais nova para a mais velha.
+     */
+    private static function histories(): array
+    {
+        global $DB;
+        $users = [];
+        foreach ($DB->request(['SELECT' => ['id', 'name', 'realname', 'firstname'], 'FROM' => 'glpi_users']) as $u) {
+            $users[(int) $u['id']] = trim(($u['firstname'] ?? '') . ' ' . ($u['realname'] ?? '')) ?: (string) ($u['name'] ?? '');
+        }
+        $list = [];
+        foreach ($DB->request(['SELECT' => ['id', 'itemtype', 'items_id', 'status_old', 'status_new', 'record_type', 'reason', 'action_description', 'is_undone', 'users_id', 'date_creation'],
+            'FROM' => 'glpi_plugin_assetmgrstatus_histories', 'ORDER' => ['id DESC']]) as $h) {
+            $key = $h['itemtype'] . '#' . $h['items_id'];
+            if (count($list[$key] ?? []) >= self::HISTORY_ITEMS) {
+                continue;
+            }
+            $type   = (string) ($h['record_type'] ?? '');
+            $status = $type === '' || $type === 'status_change';
+            $text   = self::text($status ? ($h['reason'] ?? '') : (($h['action_description'] ?? '') ?: ($h['reason'] ?? '')), 5000);
+            $list[$key][] = [
+                'from' => $status ? MaintenanceRecord::getStatusLabel((string) ($h['status_old'] ?? '')) : '',
+                'to' => MaintenanceRecord::getStatusLabel($status ? (string) $h['status_new'] : $type),
+                'text' => mb_substr(trim(strip_tags($text)), 0, 260), 'by' => $users[(int) ($h['users_id'] ?? 0)] ?? '',
+                'undone' => (int) ($h['is_undone'] ?? 0) === 1, 'at' => (string) ($h['date_creation'] ?? ''),
+            ];
+        }
+        return $list;
+    }
+
     /** O que a página mostra e usa para o login de uma escola. */
-    private static function snapshot(array $login, array $machines): array
+    private static function snapshot(array $login, array $machines, array $histories): array
     {
         global $DB;
         $list = [];
+        $history = [];
         foreach ($machines as $m) {
+            if (isset($histories[$m['itemtype'] . '#' . $m['id']])) {
+                $history[$m['id']] = $histories[$m['itemtype'] . '#' . $m['id']];
+            }
             $list[] = ['id' => $m['id'], 'name' => $m['name'], 'serial' => $m['serial'], 'control' => $m['control'], 'ident' => $m['ident'],
                 'type' => $m['type'], 'category' => $m['category'] ?? $m['type'], 'maker' => $m['maker'], 'status' => $m['status'], 'locked' => $m['locked'], 'base' => $m['base'],
                 'move' => $m['move'] === null ? '' : ($m['move']['status'] === 'waiting' ? 'waiting' : $m['move']['kind']),
@@ -1160,6 +1198,7 @@ class RemoteStatus extends CommonGLPI
             'active' => true, 'salt' => (string) $login['salt'], 'hash' => (string) $login['hash'],
             'iterations' => self::ITERATIONS, 'version' => (string) $login['version'],
             'emails' => self::parseEmails((string) $login['emails']), 'machines' => $list, 'requests' => $requests,
+            'history' => $history === [] ? new \stdClass() : $history,
         ];
     }
 
@@ -1277,6 +1316,7 @@ class RemoteStatus extends CommonGLPI
         $byEntity = [];
         $machines   = self::machines([]);
         $categories = self::categories(array_keys($machines));
+        $histories  = self::histories();
         foreach ($machines as $m) {
             $m['category'] = $categories[$m['id']] ?? $m['type'];
             $byEntity[$m['entities_id']][] = $m;
@@ -1299,7 +1339,7 @@ class RemoteStatus extends CommonGLPI
                 continue;
             }
             $snapshot = (int) $login['is_active'] === 1
-                ? self::snapshot($login, $byEntity[$entityId] ?? []) : ['id' => $entityId, 'active' => false];
+                ? self::snapshot($login, $byEntity[$entityId] ?? [], $histories) : ['id' => $entityId, 'active' => false];
             $sha = hash('sha256', (string) json_encode($snapshot, JSON_INVALID_UTF8_SUBSTITUTE));
             if ($sha === (string) $login['pushed_sha']) {
                 continue;

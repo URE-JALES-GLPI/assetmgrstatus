@@ -10,7 +10,7 @@ const folder = { createFile: (n, c) => { const id = 'f' + ++seq; files[id] = { n
 const ctx = vm.createContext({
   Date: FakeDate, Error, Logger: { log() {} },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; } }) },
-  CacheService: { getScriptCache: () => ({ get: k => cache[k] && cache[k].t > now ? cache[k].v : null, put: (k, v, s) => { cache[k] = { v, t: now + s * 1000 }; }, remove: k => { delete cache[k]; } }) },
+  CacheService: { getScriptCache: () => ({ get: k => cache[k] && cache[k].t > now ? cache[k].v : null, put: (k, v, s) => { cache[k] = { v, t: now + s * 1000 }; }, getAll: ks => Object.fromEntries(ks.filter(k => cache[k] && cache[k].t > now).map(k => [k, cache[k].v])), remove: k => { delete cache[k]; } }) },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
   DriveApp: { createFolder: () => folder, getFolderById: () => folder, getFileById: id => { if (!files[id]) throw new Error('sumiu'); return file(id); } },
   UrlFetchApp: { getRequest() {}, fetch: () => ({ getResponseCode: () => tokeninfo ? 200 : 400, getContentText: () => JSON.stringify(tokeninfo) }) },
@@ -261,7 +261,25 @@ const stamped = x => x.user === 7 && x.version === 'a1' && x.via === 'URE' && x.
 ok(up.changes.filter(stamped).length === 1 && up.idents.filter(stamped).length === 1, 'vai para o GLPI no nome da URE');
 glpi('ack', { uuids: up.changes.concat(up.idents).map(x => x.uuid) });
 ok(vis('transfer', { uuid: uuid(), kind: 'ure', person: 'Maria Silva', doc_type: 'CPF', doc: '52998224725', items: [{ id: 1, base: 'x' }] }).done === 1 && glpi('pull', { settings }).moves.filter(stamped).length === 1, 'URE transfere pela escola');
+glpi('ack', { uuids: glpi('pull', { settings }).moves.map(x => x.uuid) });
+ok(/Inservível/.test(change(c.token, [{ id: 2, base: 'y', uuid: uuid() }], 'Disponível', []).problems[0].error) && raw({ action: 'change', token: c.token, unlock: true, status: 'Disponível', items: [{ id: 2, base: 'y', uuid: uuid() }] }).done === 0, 'escola não destrava Inservível');
+ok(vis('change', { unlock: true, status: 'Disponível', items: [{ id: 2, base: 'y', uuid: uuid() }] }).done === 1 && glpi('pull', { settings: { ...settings, statuses: ['Disponível'] } }).changes.filter(x => x.unlock === true && stamped(x)).length === 1, 'URE destrava Inservível confirmando');
+glpi('push', { entity: school(1, '27054', 'senha-final-um', { version: 'v10', machines: [{ id: 1, name: 'Notebook Ação', serial: 'SER123', type: 'Desktop', status: 'Disponível', base: 'x', locked: false, ident: 4 }], history: { 1: [{ to: 'Danificado', text: 'tela' }], 9: [{ to: 'x' }] } }) });
+delete props.FORMAT;
+ok(glpi('pull', { settings }).empty === true, 'script novo pede tudo de novo ao GLPI');
+glpi('push', { entity: { id: 99, active: false } });
+ok(glpi('pull', { settings }).empty === false, 'e pede uma vez só');
+const find = (q, t = iv.token) => raw({ action: 'admin_search', token: t, q });
+ok(find('acao ser123').total === 1 && find('ser123').rows[0].school === 'EE 1' && find('nada123').total === 0 && !find('ab').ok && !find({}).rows?.length, 'busca em todas as escolas, sem acento');
+delete cache.busca_1;
+ok(find('ser123').total === 1 && !!cache.busca_1 && find('ser123', c.token).expired, 'busca lê do Drive quando não está na memória e é só da URE');
+ok(vis('admin_history', { id: 1 }).rows[0].text === 'tela' && !vis('admin_history', { id: 9 }).ok && vis('admin_history', { id: 1 }, c.token).expired && !/tela/.test(JSON.stringify(raw({ action: 'list', token: c.token }))), 'histórico só para a URE e só de máquina da escola');
+glpi('pull', { settings });
+ok(raw({ action: 'list', token: c.token }).silent === 0, 'sincronização em dia');
+now += 16 * 60000;
+ok(raw({ action: 'list', token: c.token }).silent === 16 && raw({ action: 'admin_list', token: iv.token }).silent === 16, 'avisa quando o GLPI para de buscar');
 glpi('push', { entity: { id: 1, active: false } });
+ok(find('ser123').total === 0 && !cache.busca_1 && Object.values(files).find(f => f.n === 'hist_1.json').c === 'null', 'escola desativada sai da busca e perde o histórico');
 ok(!vis('admin_open').ok && !vis('admin_open').expired && raw({ action: 'admin_list', token: iv.token }).ok, 'escola desativada não abre e não derruba a URE');
 
 const id = Object.keys(files).find(k => files[k].n === 'saida.json'), old = ctx.DriveApp.getFileById;

@@ -18,6 +18,8 @@ var SESSION_HOURS = 8;
 var MAX_ITEMS = 50;
 var MAX_OUTBOX = 2000;
 var MAX_EVENTS = 300;
+// Mudou o que é guardado de cada escola: o GLPI envia todas de novo, uma vez.
+var FORMAT = '2';
 
 /** Rode uma vez pelo editor: cria a pasta e o segredo e mostra o segredo no registro. */
 function configurar() {
@@ -77,6 +79,10 @@ function public_(body) {
       return adminUndo_(adminSession_(body.token), body);
     case 'admin_open':
       return list_(adminSchool_(adminSession_(body.token, body.auto === true), body));
+    case 'admin_search':
+      return adminSearch_(adminSession_(body.token), body);
+    case 'admin_history':
+      return adminHistory_(adminSession_(body.token), body);
     case 'list':
       return list_(session_(body.token, body.auto === true));
     case 'change':
@@ -271,7 +277,7 @@ function list_(session) {
   var numbers = idents_(entity, outbox_());
   entity.machines.forEach(function (m) { m.ident = numbers[m.id] || 0; });
   return {
-    ok: true, idents: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
+    ok: true, silent: silent_(), idents: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
     google: session.via.indexOf('Google ') === 0, statuses: settings_().statuses || [],
     need_problems: settings_().need_problems || [], checklists: settings_().problems || {}, machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
   };
@@ -516,7 +522,7 @@ function change_(session, body) {
         problem = back ? 'Não está na assistência técnica.' : (machine.where || 'Está em transferência') + '.';
       } else if (machine.base !== String(item.base || '')) {
         problem = 'Mudou no GLPI. Confira a lista atualizada e tente de novo.';
-      } else if (!back && machine.status === 'Inservível') {
+      } else if (!back && machine.status === 'Inservível' && !(session.admin && body.unlock === true)) {
         problem = 'Está Inservível: só a URE pode mudar.';
       } else if (!back && machine.status === status) {
         problem = 'Já está com este status.';
@@ -536,6 +542,8 @@ function change_(session, body) {
         problems: list, reason: list.join('; '), back: back,
         by: session.name, via: session.via, at: new Date().toISOString()
       };
+      // Só a URE chega aqui com uma Inservível.
+      change.unlock = !back && machine.status === 'Inservível';
       box.changes.push(stamp_(session, change));
       done.push(uuid);
     });
@@ -613,7 +621,7 @@ function adminList_(admin) {
     };
   });
   return {
-    ok: true, admin: true, stats: admin_().stats || null, name: admin.name || admin.login,
+    ok: true, silent: silent_(), admin: true, stats: admin_().stats || null, name: admin.name || admin.login,
     requests: arriving.reverse().concat(requests.map(function (r) {
       if (r.state === 'pending' && sent[r.uuid] !== undefined) {
         r.state = sent[r.uuid] ? 'approving' : 'rejecting';
@@ -653,6 +661,69 @@ function adminSchool_(admin, body) {
     throw new Error('Esta escola ainda não chegou do GLPI. Tente em alguns minutos.');
   }
   return { entity: entity, name: admin.name || admin.login, via: 'URE', admin: admin };
+}
+
+/** O que a busca precisa de cada escola, guardado por 6 horas e renovado quando o GLPI envia a escola. */
+function searchRows_(id) {
+  return withLock_(function () {
+    var entity = entity_(id);
+    return entity ? searchStore_(entity) : [];
+  });
+}
+
+function searchStore_(entity) {
+  var rows = entity.machines.map(function (m) {
+    return [m.id, m.name || '', m.serial || '', m.control || '', m.ident || 0, m.maker || '', m.category || m.type || '', m.status, m.where || ''];
+  });
+  try {
+    CacheService.getScriptCache().put('busca_' + entity.id, JSON.stringify(rows), 21600);
+  } catch (error) {
+    // Escola grande demais para a memória: a busca lê do Drive, e a cópia velha não pode ficar.
+    CacheService.getScriptCache().remove('busca_' + entity.id);
+  }
+  return rows;
+}
+
+function plain_(value) {
+  return String(value).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+/** Procura uma máquina em todas as escolas do painel. */
+function adminSearch_(admin, body) {
+  var words = plain_(clean_(body.q, 100)).split(/\s+/).filter(Boolean);
+  if (words.join('').length < 3) {
+    throw new Error('Digite pelo menos 3 letras ou números.');
+  }
+  var schools = (admin_().stats || {}).schools || [];
+  var saved = CacheService.getScriptCache().getAll(schools.map(function (s) { return 'busca_' + s.id; }));
+  var found = [];
+  schools.forEach(function (s) {
+    var rows = saved['busca_' + s.id] ? JSON.parse(saved['busca_' + s.id]) : searchRows_(s.id);
+    rows.forEach(function (m) {
+      var text = plain_([m[1], m[2], m[3], m[5], m[6]].join(' '));
+      if (words.every(function (w) { return text.indexOf(w) >= 0; })) {
+        found.push({ entity: s.id, school: s.name, id: m[0], name: m[1], serial: m[2], ident: m[4], category: m[6], status: m[7], where: m[8], exact: plain_(m[2]) === words[0] });
+      }
+    });
+  });
+  found.sort(function (a, b) { return Number(b.exact) - Number(a.exact); });
+  return { ok: true, total: found.length, rows: found.slice(0, 60) };
+}
+
+/** Histórico de uma máquina: só para a URE. */
+function adminHistory_(admin, body) {
+  var entity = adminSchool_(admin, body).entity;
+  var id = Number(body.id);
+  if (!entity.machines.some(function (m) { return m.id === id; })) {
+    throw new Error('Esta máquina não está mais nesta escola.');
+  }
+  return { ok: true, rows: (read_('hist_' + entity.id + '.json') || {})[id] || [] };
+}
+
+/** Minutos desde a última vez que o GLPI buscou os pedidos. */
+function silent_() {
+  var last = Number(PropertiesService.getScriptProperties().getProperty('LAST_PULL') || 0);
+  return last ? Math.floor((Date.now() - last) / 60000) : 0;
 }
 
 /** Só registra a decisão: quem confere a permissão e aplica é o GLPI. */
@@ -722,6 +793,7 @@ function pull_(settings) {
     problems: settings && settings.problems || {}, client_id: String(settings && settings.client_id || '')
   });
   var props = PropertiesService.getScriptProperties();
+  props.setProperty('LAST_PULL', String(Date.now()));
   var digest = digest_(value);
   if (props.getProperty('SETTINGS_SHA') !== digest || !file_('config.json')) {
     withLock_(function () { write_('config.json', JSON.parse(value)); });
@@ -729,7 +801,7 @@ function pull_(settings) {
     CacheService.getScriptCache().remove('config');
   }
   var box = outbox_();
-  return { ok: true, changes: box.changes.slice(0, 100), moves: box.moves.slice(0, 50), idents: box.idents.slice(0, 50), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length };
+  return { ok: true, changes: box.changes.slice(0, 100), moves: box.moves.slice(0, 50), idents: box.idents.slice(0, 50), events: box.events.slice(0, 100), passwords: box.passwords, decisions: box.decisions.slice(0, 100), empty: !Object.keys(index_().cie).length || props.getProperty('FORMAT') !== FORMAT };
 }
 
 function push_(entity) {
@@ -754,15 +826,28 @@ function push_(entity) {
         entity.version = p.version;
       }
     });
+    // Em arquivo separado, e só quando muda: a lista da escola continua leve.
+    var history = entity.history || {};
+    var digest = digest_(JSON.stringify(history));
+    delete entity.history;
+    if (PropertiesService.getScriptProperties().getProperty('HIST_' + id) !== digest) {
+      write_('hist_' + id + '.json', history);
+      PropertiesService.getScriptProperties().setProperty('HIST_' + id, digest);
+    }
     entity.updated = new Date().toISOString();
     write_('escola_' + id + '.json', entity);
+    searchStore_(entity);
     // Sem os zeros da frente: 049700 e 49700 entram na mesma escola.
     index.cie[String(entity.cie).replace(/^0+/, '')] = id;
     (entity.emails || []).forEach(function (email) { index.email[String(email).toLowerCase()] = id; });
   } else {
     write_('escola_' + id + '.json', null);
+    write_('hist_' + id + '.json', null);
+    PropertiesService.getScriptProperties().deleteProperty('HIST_' + id);
+    CacheService.getScriptCache().remove('busca_' + id);
   }
   write_('indice.json', index);
+  PropertiesService.getScriptProperties().setProperty('FORMAT', FORMAT);
   return { ok: true };
 }
 
