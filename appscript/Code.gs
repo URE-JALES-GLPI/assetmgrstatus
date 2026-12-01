@@ -202,7 +202,7 @@ function open_(entity, name, via) {
   var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
   var session = { e: entity.id, v: entity.version, name: name, via: via, t: Date.now() };
   CacheService.getScriptCache().put(sessionKey_(token), JSON.stringify(session), IDLE_SECONDS);
-  withLock_(function () { event_(entity.name + ': ' + name + ' entrou (' + via + ')'); });
+  withLock_(function () { event_(name + ' entrou com ' + (via.indexOf('CIE ') === 0 ? 'o ' : 'a conta ') + via + ' (' + entity.name + ')'); });
   var data = list_({ entity: entity, name: name, via: via });
   data.token = token;
   return data;

@@ -370,15 +370,18 @@ dialog form{padding:22px}dialog h2{font-size:19px;margin:0 0 2px;overflow-wrap:a
   $('search').oninput = $('type').onchange = function () { shown = PAGE; render(); };
   $('tabM').onclick = function () { tab('M'); };
   $('tabR').onclick = function () { tab('R'); };
-  // A escolha fica guardada neste aparelho.
+  // Lista é o padrão; a escolha fica guardada neste aparelho.
   function view(rows) {
     $('list').classList.toggle('rows', rows);
     $('vGrid').setAttribute('aria-pressed', !rows); $('vRows').setAttribute('aria-pressed', rows);
-    try { localStorage.setItem('amsView', rows ? 'rows' : 'grid'); } catch (e) { /* vale só agora */ }
   }
-  $('vGrid').onclick = function () { view(false); };
-  $('vRows').onclick = function () { view(true); };
-  try { view(localStorage.getItem('amsView') === 'rows'); } catch (e) { view(false); }
+  function choose(rows) {
+    view(rows);
+    try { localStorage.setItem('amsViewMode', rows ? 'rows' : 'grid'); } catch (e) { /* vale só agora */ }
+  }
+  $('vGrid').onclick = function () { choose(false); };
+  $('vRows').onclick = function () { choose(true); };
+  try { view(localStorage.getItem('amsViewMode') !== 'grid'); } catch (e) { view(true); }
   $('exit').onclick = function () { var t = token; leave(''); call({ action: 'logout', token: t }).catch(function () {}); };
   document.addEventListener('visibilitychange', refresh);
 

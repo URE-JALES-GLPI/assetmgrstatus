@@ -65,6 +65,7 @@ ok(/status da lista/.test(change(a.token, [{ id: 11, base: 'b1', uuid: u }], 'Ro
 ok(/motivo/.test(change(a.token, [{ id: 11, base: 'b1', uuid: u }], 'Danificado', 'x').error), 'exige motivo');
 ok(/já está/i.test(change(a.token, [{ id: 11, base: 'b1', uuid: uuid() }], 'Disponível').problems[0].error), 'mesmo status barrado');
 ok(!change(a.token, Array.from({ length: 51 }, () => ({ id: 11, base: 'b1', uuid: uuid() }))).ok, 'no máximo 50 por vez');
+ok(glpi('pull', { settings }).events.some(e => e.text === 'Ana Souza entrou com o CIE 27054 (EE 1)'), 'cada entrada vai para o log com nome, CIE e escola');
 const sent = change(a.token, [{ id: 11, base: 'b1', uuid: u }]);
 ok(sent.done === 1 && sent.requests[0].state === 'pending', 'pedido registrado');
 ok(sent.machines[0].status === 'Disponível', 'pedido não muda o status na página');
