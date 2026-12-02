@@ -9,7 +9,7 @@ const folder = { createFile: (n, c) => { const id = 'f' + ++seq; files[id] = { n
   getFilesByName: n => ({ hasNext: () => Object.values(files).some(f => f.n === n) }) };
 const ctx = vm.createContext({
   Date: FakeDate, Error, Logger: { log() {} },
-  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; } }) },
+  PropertiesService: { getScriptProperties: () => ({ getProperties: () => ({ ...props }), getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; } }) },
   CacheService: { getScriptCache: () => ({ get: k => cache[k] && cache[k].t > now ? cache[k].v : null, put: (k, v, s) => { cache[k] = { v, t: now + s * 1000 }; }, getAll: ks => Object.fromEntries(ks.filter(k => cache[k] && cache[k].t > now).map(k => [k, cache[k].v])), remove: k => { delete cache[k]; } }) },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
   DriveApp: { createFolder: () => folder, getFolderById: () => folder, getFileById: id => { if (!files[id]) throw new Error('sumiu'); return file(id); } },
@@ -278,6 +278,24 @@ glpi('pull', { settings });
 ok(raw({ action: 'list', token: c.token }).silent === 0, 'sincronização em dia');
 now += 16 * 60000;
 ok(raw({ action: 'list', token: c.token }).silent === 16 && raw({ action: 'admin_list', token: iv.token }).silent === 16, 'avisa quando o GLPI para de buscar');
+glpi('push', { entity: school(1, '27054', 'senha-final-um', { version: 'v10', machines: [] }) });
+const au = (action, extra = {}, token = al('leo', 'senha-da-ure-7').token) => raw({ action, token, ...extra });
+delete props.seen_1; delete props.SEEN_SINCE;
+ok(au('admin_list').seen.schools[1] === undefined && !!au('admin_list').seen.since, 'escola que não entrou aparece sem data');
+c = login('27054', 'senha-final-um');
+ok(!!au('admin_list').seen.schools[1] && c.seen === undefined && c.token && raw({ action: 'list', token: c.token }).seen === undefined, 'último acesso só para a URE');
+const nu = uuid(), note = (extra = {}, token) => au('admin_notice', { uuid: uuid(), entity: null, text: 'Reunião sexta', days: 7, ...extra }, token);
+ok(note({}, c.token).expired && au('admin_notice_remove', { uuid: nu }, c.token).expired, 'escola não publica nem remove aviso');
+ok([{ text: ' ' }, { days: 2 }, { uuid: 'x' }, { entity: 55 }, { entity: '1' }].every(x => !note(x).ok), 'aviso malformado barrado');
+note({ uuid: nu }); note({ uuid: nu });
+ok(au('admin_list').notices.length === 1 && raw({ action: 'list', token: c.token }).notices.map(a => a.text).join() === 'Reunião sexta' && raw({ action: 'list', token: c.token }).notices[0].by === undefined, 'aviso para todas chega à escola uma vez');
+const only = note({ entity: 1, text: 'Só você', days: 0 });
+ok(only.notices.length === 2 && raw({ action: 'list', token: c.token }).notices.length === 2 && ctx.list_({ entity: { id: 2, machines: [], requests: [] }, via: 'x' }).notices.length === 1, 'aviso de uma escola não vaza para outra');
+ok(au('admin_notice_remove', { uuid: nu }).notices.length === 1, 'URE remove o aviso');
+note({ days: 1, text: 'curto' }); now += 2 * 86400000;
+ok(au('admin_list').notices.map(a => a.text).join() === 'Só você', 'aviso vencido sai sozinho');
+ok(glpi('pull', { settings }).events.some(e => /publicou um aviso/.test(e.text)), 'aviso fica no log do GLPI');
+iv = al('leo', 'senha-da-ure-7');
 glpi('push', { entity: { id: 1, active: false } });
 ok(find('ser123').total === 0 && !cache.busca_1 && Object.values(files).find(f => f.n === 'hist_1.json').c === 'null', 'escola desativada sai da busca e perde o histórico');
 ok(!vis('admin_open').ok && !vis('admin_open').expired && raw({ action: 'admin_list', token: iv.token }).ok, 'escola desativada não abre e não derruba a URE');

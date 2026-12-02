@@ -79,6 +79,10 @@ function public_(body) {
       return adminUndo_(adminSession_(body.token), body);
     case 'admin_open':
       return list_(adminSchool_(adminSession_(body.token, body.auto === true), body));
+    case 'admin_notice':
+      return adminNotice_(adminSession_(body.token), body);
+    case 'admin_notice_remove':
+      return adminNoticeRemove_(adminSession_(body.token), body);
     case 'admin_search':
       return adminSearch_(adminSession_(body.token), body);
     case 'admin_history':
@@ -216,6 +220,8 @@ function open_(entity, name, via) {
   var session = { e: entity.id, v: entity.version, name: name, via: via, t: Date.now() };
   CacheService.getScriptCache().put(sessionKey_(token), JSON.stringify(session), IDLE_SECONDS);
   withLock_(function () { event_(name + ' entrou com ' + (via.indexOf('CIE ') === 0 ? 'o ' : 'a conta ') + via + (name === entity.name ? '' : ' (' + entity.name + ')')); });
+  // Último acesso da escola, que só a URE vê.
+  PropertiesService.getScriptProperties().setProperty('seen_' + entity.id, String(Date.now()));
   var data = list_({ entity: entity, name: name, via: via });
   data.token = token;
   return data;
@@ -277,7 +283,8 @@ function list_(session) {
   var numbers = idents_(entity, outbox_());
   entity.machines.forEach(function (m) { m.ident = numbers[m.id] || 0; });
   return {
-    ok: true, silent: silent_(), idents: true, school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
+    ok: true, silent: silent_(), idents: true,
+    notices: notices_().filter(function (a) { return a.entity === null || a.entity === entity.id; }).map(function (a) { return { text: a.text, at: a.at }; }), school: entity.name, cie: entity.cie, name: session.name, updated: entity.updated,
     google: session.via.indexOf('Google ') === 0, statuses: settings_().statuses || [],
     need_problems: settings_().need_problems || [], checklists: settings_().problems || {}, machines: entity.machines, requests: waiting.reverse().concat(entity.requests)
   };
@@ -621,7 +628,7 @@ function adminList_(admin) {
     };
   });
   return {
-    ok: true, silent: silent_(), admin: true, stats: admin_().stats || null, name: admin.name || admin.login,
+    ok: true, silent: silent_(), notices: notices_(), seen: seen_(), admin: true, stats: admin_().stats || null, name: admin.name || admin.login,
     requests: arriving.reverse().concat(requests.map(function (r) {
       if (r.state === 'pending' && sent[r.uuid] !== undefined) {
         r.state = sent[r.uuid] ? 'approving' : 'rejecting';
@@ -718,6 +725,89 @@ function adminHistory_(admin, body) {
     throw new Error('Esta máquina não está mais nesta escola.');
   }
   return { ok: true, rows: (read_('hist_' + entity.id + '.json') || {})[id] || [] };
+}
+
+/** Quando cada escola entrou por último. "since": desde quando isso é anotado. */
+function seen_() {
+  var props = PropertiesService.getScriptProperties();
+  var all = props.getProperties();
+  if (!all.SEEN_SINCE) {
+    all.SEEN_SINCE = String(Date.now());
+    props.setProperty('SEEN_SINCE', all.SEEN_SINCE);
+  }
+  var schools = {};
+  Object.keys(all).forEach(function (key) {
+    if (key.indexOf('seen_') === 0) {
+      schools[key.slice(5)] = new Date(Number(all[key])).toISOString();
+    }
+  });
+  return { since: new Date(Number(all.SEEN_SINCE)).toISOString(), schools: schools };
+}
+
+/** Avisos da URE que ainda valem. */
+function notices_() {
+  var cache = CacheService.getScriptCache();
+  var saved = cache.get('avisos');
+  var list = saved ? JSON.parse(saved) : read_('avisos.json') || [];
+  if (!saved) {
+    cache.put('avisos', JSON.stringify(list), 300);
+  }
+  return list.filter(function (a) { return !a.until || Date.parse(a.until) > Date.now(); });
+}
+
+function saveNotices_(list) {
+  write_('avisos.json', list);
+  CacheService.getScriptCache().remove('avisos');
+}
+
+/** Recado para todas as escolas (entity null) ou para uma só. */
+function adminNotice_(admin, body) {
+  var text = clean_(body.text, 500);
+  var days = Number(body.days);
+  var uuid = String(body.uuid || '');
+  if (!text) {
+    throw new Error('Escreva o aviso.');
+  }
+  if ([0, 1, 7, 30].indexOf(days) < 0 || !/^[a-f0-9]{32}$/.test(uuid)) {
+    throw new Error('Pedido inválido.');
+  }
+  var entity = null;
+  var school = 'Todas as escolas';
+  if (body.entity !== null && body.entity !== undefined) {
+    var chosen = ((admin_().stats || {}).schools || []).filter(function (s) { return s.id === body.entity; })[0];
+    if (!chosen) {
+      throw new Error('Escolha uma escola da lista.');
+    }
+    entity = chosen.id;
+    school = chosen.name;
+  }
+  return withLock_(function () {
+    var list = notices_();
+    if (!list.some(function (a) { return a.uuid === uuid; })) {
+      if (list.length >= 20) {
+        throw new Error('Já são 20 avisos. Remova algum antes.');
+      }
+      var by = admin.name || admin.login;
+      list.unshift({ uuid: uuid, entity: entity, school: school, text: text, by: by, at: new Date().toISOString(),
+        until: days ? new Date(Date.now() + days * 86400000).toISOString() : '' });
+      saveNotices_(list);
+      event_(by + ' publicou um aviso para ' + school + ': ' + text);
+    }
+    return adminList_(admin);
+  });
+}
+
+function adminNoticeRemove_(admin, body) {
+  var uuid = String(body.uuid || '');
+  return withLock_(function () {
+    var list = notices_();
+    var gone = list.filter(function (a) { return a.uuid === uuid; })[0];
+    if (gone) {
+      saveNotices_(list.filter(function (a) { return a !== gone; }));
+      event_((admin.name || admin.login) + ' removeu o aviso para ' + gone.school + ': ' + gone.text);
+    }
+    return adminList_(admin);
+  });
 }
 
 /** Minutos desde a última vez que o GLPI buscou os pedidos. */

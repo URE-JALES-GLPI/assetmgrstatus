@@ -11,6 +11,8 @@ Em **Escolas → Configuração → Transferência para a URE**, informe os e-ma
 
 - **Inventários:** em **Sou da URE**, abra uma escola e veja a página como a escola vê. O que for feito vale no nome da pessoa da URE.
 - **Busca em todas as escolas, resumo e histórico da máquina:** em **Inventários**, só para a URE.
+- **Último acesso das escolas:** no **Painel** e em **Inventários**, só para a URE. É anotado a partir da publicação desta versão.
+- **Avisos:** no **Painel**, para todas as escolas ou uma só, por 1, 7, 30 dias ou até remover.
 - **Excel e impressão:** saem com o filtro que estiver na tela.
 - **Sincronização parada:** depois de 15 minutos sem o GLPI buscar, a página avisa.
 - **Inservível:** só a URE tira a máquina desse status, na página (com confirmação) ou no GLPI.
