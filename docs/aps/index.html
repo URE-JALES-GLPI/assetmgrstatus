@@ -120,14 +120,34 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
       });
     }
     if (!scriptKey) { return Promise.reject(new Error('Abra pelo link completo enviado pela URE.')); }
-    var stop = new AbortController();
-    var timer = setTimeout(function () { stop.abort(); }, 45000);
-    return fetch('https://script.google.com/macros/s/' + scriptKey + '/exec', {
-      method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', signal: stop.signal,
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body)
-    }).then(function (r) { return r.json(); })
-      .catch(function () { throw offline; })
-      .finally(function () { clearTimeout(timer); });
+    // Às vezes o Google aceita o pedido e nunca responde: sem esperar à toa, manda outro e vale o primeiro que voltar.
+    return new Promise(function (ok, no) {
+      var stops = [], failed = 0;
+      var again = setInterval(attempt, 7000);
+      var limit = setTimeout(function () { end(no, offline); }, 45000);
+      function end(settle, value) {
+        clearInterval(again);
+        clearTimeout(limit);
+        stops.splice(0).forEach(function (stop) { stop.abort(); });
+        settle(value);
+      }
+      function attempt() {
+        if (stops.length >= 5) { return; }
+        var stop = new AbortController();
+        stops.push(stop);
+        fetch('https://script.google.com/macros/s/' + scriptKey + '/exec', {
+          method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', signal: stop.signal,
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body)
+        }).then(function (r) { return r.json(); }).then(function (answer) {
+          end(ok, answer);
+        }).catch(function () {
+          // Erro na hora (sem internet): desiste quando todos os pedidos falharam.
+          failed++;
+          if (failed === stops.length) { end(no, offline); }
+        });
+      }
+      attempt();
+    });
   }
 
   function call(body) {
