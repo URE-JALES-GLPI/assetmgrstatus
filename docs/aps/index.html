@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Access points das escolas</title>
+<style>
+:root{--bg:#f1f4f8;--card:#fff;--text:#172b4d;--muted:#5f6f86;--line:#d5dde8;--pri:#0079bf;--on:#fff;--ok:#1b7f3b;--okbg:#e3f4e5;--bad:#c62828;--badbg:#fdecea;--warn:#8a5200;--warnbg:#fff1d9;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101418;--card:#1b2129;--text:#e8edf3;--muted:#9aa8b7;--line:#34404c;--pri:#4aa3df;--on:#06121b;--ok:#81c995;--okbg:#1b3724;--bad:#f28b82;--badbg:#42201f;--warn:#f6c26b;--warnbg:#3d2e14;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.4 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:640px;margin:0 auto;padding:12px 12px 48px}
+header{position:sticky;top:0;z-index:2;background:var(--bg);margin:-12px -12px 8px;padding:12px;border-bottom:1px solid var(--line)}
+h1{font-size:20px;margin:0}
+.sub{color:var(--muted);font-size:14px}
+.row{display:flex;gap:8px;align-items:center}.row>div{flex:1;min-width:0}
+input,button{font:inherit;color:inherit}
+input[type=text],input[type=password],input[type=search]{width:100%;background:var(--card);border:1px solid var(--line);border-radius:12px;min-height:50px;padding:10px 14px}
+label{display:block;font-weight:700;font-size:14px;margin:10px 0 4px}
+button{cursor:pointer;border:0;border-radius:12px;background:var(--pri);color:var(--on);font-weight:700;min-height:50px;padding:10px 18px}
+button:disabled{opacity:.45;cursor:default}
+button.ghost{background:var(--card);border:1px solid var(--line);color:var(--text);min-height:44px;padding:6px 14px}
+.full{width:100%;margin-top:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.card.done{border-left:6px solid var(--ok)}
+button.school{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;text-align:left;background:var(--card);color:var(--text);border:1px solid var(--line);margin-bottom:8px;padding:12px 14px}
+.count{flex:none;border-radius:999px;padding:3px 10px;font-size:14px;background:var(--warnbg);color:var(--warn)}
+.count.all{background:var(--okbg);color:var(--ok)}
+.state{font-size:14px;margin-top:8px;min-height:20px;color:var(--muted)}.state.ok{color:var(--ok)}.state.bad{color:var(--bad)}
+.msg{border-radius:12px;padding:10px 14px;margin:10px 0;background:var(--badbg);color:var(--bad)}
+.check{display:flex;align-items:center;gap:8px;margin:10px 2px 0;font-size:15px;font-weight:400}.check input{width:22px;height:22px}
+</style>
+</head>
+<body>
+<main>
+  <div id="error" class="msg" role="alert" hidden></div>
+
+  <section id="schools" hidden>
+    <header>
+      <div class="row"><div><h1>Escolha a escola</h1></div><button class="ghost adm" type="button">ADM</button></div>
+      <input id="name" type="text" autocomplete="name" maxlength="60" placeholder="Seu nome (opcional)" aria-label="Seu nome" style="margin-top:10px">
+      <input id="find-school" type="search" placeholder="Nome ou CIE da escola" aria-label="Procurar escola" style="margin-top:8px">
+    </header>
+    <div id="school-list"></div>
+  </section>
+
+  <section id="disabled" hidden>
+    <div class="row"><div><h1>Access points das escolas</h1></div><button class="ghost adm" type="button">ADM</button></div>
+    <p>O preenchimento está desativado no momento. Fale com a URE.</p>
+  </section>
+
+  <section id="admin" hidden>
+    <div class="row"><button class="ghost" id="admin-back" type="button">‹ Voltar</button><div><h1>Administração</h1></div></div>
+    <form id="admin-enter">
+      <label for="password">Senha de ADM</label>
+      <input id="password" type="password" autocomplete="current-password" maxlength="100" required>
+      <button class="full" type="submit">Entrar</button>
+    </form>
+    <div id="admin-panel" hidden>
+      <div class="card" style="margin-top:14px">
+        <strong id="admin-state"></strong>
+        <button class="full" id="admin-toggle" type="button"></button>
+      </div>
+      <form class="card" id="admin-change">
+        <strong>Mudar a senha de ADM</strong>
+        <label for="next">Senha nova (8 caracteres ou mais)</label>
+        <input id="next" type="password" autocomplete="new-password" minlength="8" maxlength="100" required>
+        <label for="again">Repita a senha nova</label>
+        <input id="again" type="password" autocomplete="new-password" minlength="8" maxlength="100" required>
+        <button class="full" type="submit">Trocar senha</button>
+        <div class="state" id="admin-note"></div>
+      </form>
+    </div>
+  </section>
+
+  <section id="school" hidden>
+    <header>
+      <div class="row"><button class="ghost" id="back" type="button">‹ Voltar</button><div><h1 id="school-name"></h1><div class="sub" id="school-sub"></div></div></div>
+      <input id="find-ap" type="search" placeholder="Nome ou número de série" aria-label="Procurar access point" style="margin-top:10px">
+      <label class="check"><input id="missing" type="checkbox">Mostrar só os que faltam</label>
+    </header>
+    <div id="ap-list"></div>
+    <datalist id="used-physical"></datalist>
+    <datalist id="used-sed"></datalist>
+  </section>
+
+  <div id="loading" class="sub" hidden>Carregando…</div>
+</main>
+
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var memory = {};
+  var schools = [];
+  var current = null;
+  var password = '';
+  var accessOpen = true;
+
+  function keep(key, value) {
+    memory[key] = value;
+    try { value === '' ? localStorage.removeItem('ie_' + key) : localStorage.setItem('ie_' + key, value); } catch (e) {}
+  }
+  function kept(key) {
+    try { return localStorage.getItem('ie_' + key) || memory[key] || ''; } catch (e) { return memory[key] || ''; }
+  }
+
+  var inScript = typeof google !== 'undefined' && !!(google.script && google.script.run);
+
+  // Página própria: o código do script vem depois do # no link e não fica no repositório.
+  var scriptKey = (location.hash || '').slice(1);
+  if (/^[A-Za-z0-9_-]{40,}$/.test(scriptKey)) { keep('script', scriptKey); } else { scriptKey = kept('script'); }
+
+  /** Sem cookies: assim várias contas Google no mesmo navegador não atrapalham. */
+  function send(body) {
+    var offline = new Error('Sem conexão. Tente de novo.');
+    if (inScript) {
+      return new Promise(function (ok, no) {
+        google.script.run.withSuccessHandler(ok).withFailureHandler(function () { no(offline); }).api(body);
+      });
+    }
+    if (!scriptKey) { return Promise.reject(new Error('Abra pelo link completo enviado pela URE.')); }
+    var stop = new AbortController();
+    var timer = setTimeout(function () { stop.abort(); }, 45000);
+    return fetch('https://script.google.com/macros/s/' + scriptKey + '/exec', {
+      method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', signal: stop.signal,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body)
+    }).then(function (r) { return r.json(); })
+      .catch(function () { throw offline; })
+      .finally(function () { clearTimeout(timer); });
+  }
+
+  function call(body) {
+    return send(body).then(function (answer) {
+      if (answer && answer.ok) { return answer; }
+      if (answer && answer.disabled) { show('disabled'); }
+      throw new Error(answer && answer.error || 'Algo deu errado.');
+    });
+  }
+
+  function show(view) {
+    ['schools', 'school', 'disabled', 'admin'].forEach(function (id) { $(id).hidden = id !== view; });
+    $('error').hidden = true;
+  }
+  function fail(error) {
+    if (!$('disabled').hidden) { return; } // a própria tela já avisa
+    $('error').textContent = error.message;
+    $('error').hidden = false;
+    window.scrollTo(0, 0);
+  }
+  function busy(on) { $('loading').hidden = !on; }
+  function el(tag, props, children) {
+    var node = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (k) { node[k] = props[k]; });
+    (children || []).forEach(function (child) { node.appendChild(child); });
+    return node;
+  }
+  function plain(text) { return String(text).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
+
+  function drawSchools() {
+    var q = plain($('find-school').value.trim());
+    var list = $('school-list');
+    list.textContent = '';
+    schools.filter(function (s) { return plain(s.name + ' ' + s.cie).indexOf(q) >= 0; }).forEach(function (s) {
+      var button = el('button', { type: 'button', className: 'school' }, [
+        el('span', {}, [el('span', { textContent: s.name }), el('div', { className: 'sub', textContent: s.cie ? 'CIE ' + s.cie : '' })]),
+        el('span', { className: 'count' + (s.filled === s.total ? ' all' : ''), textContent: s.filled + '/' + s.total })
+      ]);
+      button.onclick = function () { openSchool(s.id); };
+      list.appendChild(button);
+    });
+  }
+
+  function openSchools(answer) {
+    schools = answer.schools;
+    current = null;
+    show('schools');
+    drawSchools();
+  }
+
+  function loadSchools() {
+    busy(true);
+    return call({ action: 'schools' }).then(openSchools).catch(fail).then(function () { busy(false); });
+  }
+
+  function openSchool(id) {
+    busy(true);
+    call({ action: 'school', entity: id }).then(function (answer) {
+      current = answer;
+      $('school-name').textContent = answer.name;
+      $('find-ap').value = '';
+      $('missing').checked = false;
+      show('school');
+      drawAps();
+      window.scrollTo(0, 0);
+    }).catch(fail).then(function () { busy(false); });
+  }
+
+  function suggestions() {
+    ['physical', 'sed'].forEach(function (key) {
+      var list = $('used-' + key);
+      var seen = {};
+      list.textContent = '';
+      current.aps.forEach(function (ap) {
+        if (ap[key] && !seen[ap[key]]) {
+          seen[ap[key]] = true;
+          list.appendChild(el('option', { value: ap[key] }));
+        }
+      });
+    });
+    var filled = current.aps.filter(function (ap) { return ap.physical && ap.sed; }).length;
+    $('school-sub').textContent = filled + ' de ' + current.aps.length + ' preenchidos';
+  }
+
+  function apCard(ap) {
+    var field = function (key, label) {
+      var input = el('input', { type: 'text', maxLength: 100, value: ap[key], id: key + ap.id, autocomplete: 'off' });
+      input.setAttribute('list', 'used-' + key);
+      return { input: input, nodes: [el('label', { htmlFor: key + ap.id, textContent: label }), input] };
+    };
+    var physical = field('physical', 'Local Físico');
+    var sed = field('sed', 'Local SED');
+    var button = el('button', { type: 'button', className: 'full', textContent: 'Salvar', disabled: true });
+    var state = el('div', { className: 'state', textContent: ap.pending ? 'Salvo. Aguardando o GLPI.' : '' });
+    var card = el('div', { className: 'card' }, [
+      el('strong', { textContent: ap.name }),
+      el('div', { className: 'sub', textContent: ap.model + ' · ' + ap.serial })
+    ].concat(physical.nodes, sed.nodes, [button, state]));
+    var mark = function () { card.classList.toggle('done', !!(ap.physical && ap.sed)); };
+    var changed = function () { return physical.input.value.trim() !== ap.physical || sed.input.value.trim() !== ap.sed; };
+    mark();
+    card.isDirty = changed;
+    card.ap = ap;
+    [physical.input, sed.input].forEach(function (input) {
+      input.oninput = function () { button.disabled = !changed(); state.textContent = ''; state.className = 'state'; };
+    });
+    button.onclick = function () {
+      var sent = { physical: physical.input.value, sed: sed.input.value };
+      button.disabled = true;
+      state.className = 'state';
+      state.textContent = 'Salvando…';
+      call({ action: 'save', entity: current.id, id: ap.id, physical: sent.physical, sed: sent.sed, name: $('name').value }).then(function (answer) {
+        ap.physical = answer.physical;
+        ap.sed = answer.sed;
+        // Quem continuou digitando não perde o que escreveu.
+        if (physical.input.value === sent.physical) { physical.input.value = answer.physical; }
+        if (sed.input.value === sent.sed) { sed.input.value = answer.sed; }
+        state.className = 'state ok';
+        state.textContent = '✓ Salvo';
+        button.disabled = !changed();
+        mark();
+        suggestions();
+      }).catch(function (error) {
+        state.className = 'state bad';
+        state.textContent = error.message + ' Nada foi perdido, toque em Salvar de novo.';
+        button.disabled = false;
+      });
+    };
+    return card;
+  }
+
+  function drawAps() {
+    var list = $('ap-list');
+    list.textContent = '';
+    current.aps.forEach(function (ap) { list.appendChild(apCard(ap)); });
+    suggestions();
+  }
+
+  /** Só esconde: o que foi digitado continua no campo. */
+  function filterAps() {
+    var q = plain($('find-ap').value.trim());
+    Array.prototype.forEach.call($('ap-list').children, function (card) {
+      var ap = card.ap;
+      var done = ap.physical && ap.sed && !card.isDirty();
+      card.hidden = plain(ap.name + ' ' + ap.serial).indexOf(q) < 0 || ($('missing').checked && done);
+    });
+  }
+
+  $('find-school').oninput = drawSchools;
+  $('find-ap').oninput = filterAps;
+  $('missing').onchange = filterAps;
+  $('back').onclick = function () {
+    var dirty = Array.prototype.some.call($('ap-list').children, function (card) { return card.isDirty(); });
+    if (!dirty || window.confirm('Há campos que não foram salvos. Voltar mesmo assim?')) { loadSchools(); }
+  };
+  $('name').oninput = function () { keep('name', $('name').value); };
+
+  function panel(open) {
+    accessOpen = open;
+    $('admin-state').textContent = open ? 'Técnicos: liberado' : 'Técnicos: bloqueado';
+    $('admin-toggle').textContent = open ? 'Desativar para os técnicos' : 'Ativar para os técnicos';
+    $('admin-enter').hidden = true;
+    $('admin-panel').hidden = false;
+  }
+  /** Toda ação de ADM manda a senha; ela só fica na memória enquanto a tela está aberta. */
+  function admin(body, button) {
+    $('error').hidden = true;
+    button.disabled = true;
+    body.action = 'admin';
+    body.password = body.password || password;
+    return call(body).then(function (answer) { panel(answer.enabled); return true; })
+      .catch(function (error) { fail(error); return false; })
+      .then(function (ok) { button.disabled = false; return ok; });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.adm'), function (button) {
+    button.onclick = function () {
+      password = '';
+      $('admin-enter').reset();
+      $('admin-change').reset();
+      $('admin-note').textContent = '';
+      $('admin-enter').hidden = false;
+      $('admin-panel').hidden = true;
+      show('admin');
+    };
+  });
+  $('admin-back').onclick = function () { password = ''; loadSchools(); };
+  $('admin-enter').onsubmit = function (event) {
+    event.preventDefault();
+    var typed = $('password').value;
+    admin({ password: typed }, event.target.querySelector('button')).then(function (ok) {
+      if (ok) { password = typed; $('password').value = ''; }
+    });
+  };
+  $('admin-toggle').onclick = function () { admin({ enabled: !accessOpen }, $('admin-toggle')); };
+  $('admin-change').onsubmit = function (event) {
+    event.preventDefault();
+    var next = $('next').value;
+    $('admin-note').className = 'state';
+    $('admin-note').textContent = '';
+    if (next !== $('again').value) { fail(new Error('As duas senhas novas estão diferentes.')); return; }
+    admin({ next: next }, event.target.querySelector('button')).then(function (ok) {
+      if (ok) {
+        password = next;
+        $('admin-change').reset();
+        $('admin-note').className = 'state ok';
+        $('admin-note').textContent = '✓ Senha trocada';
+      }
+    });
+  };
+
+  $('name').value = kept('name');
+  loadSchools();
+})();
+</script>
+</body>
+</html>
