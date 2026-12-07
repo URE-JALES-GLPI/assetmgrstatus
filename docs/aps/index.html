@@ -28,6 +28,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
 .count{flex:none;border-radius:999px;padding:3px 10px;font-size:14px;background:var(--warnbg);color:var(--warn)}
 .count.all{background:var(--okbg);color:var(--ok)}
 .state{font-size:14px;margin-top:8px;min-height:20px;color:var(--muted)}.state.ok{color:var(--ok)}.state.bad{color:var(--bad)}
+.savebar{position:sticky;bottom:0;z-index:2;background:var(--bg);margin:0 -12px;padding:10px 12px;border-top:1px solid var(--line)}.savebar button{width:100%}.savebar .state{margin-top:6px;text-align:center}
 .msg{border-radius:12px;padding:10px 14px;margin:10px 0;background:var(--badbg);color:var(--bad)}
 .check{display:flex;align-items:center;gap:8px;margin:10px 2px 0;font-size:15px;font-weight:400}.check input{width:22px;height:22px}
 </style>
@@ -81,6 +82,10 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
       <label class="check"><input id="missing" type="checkbox">Mostrar só os que faltam</label>
     </header>
     <div id="ap-list"></div>
+    <div class="savebar">
+      <button id="save" type="button" disabled>Salvar</button>
+      <div class="state" id="save-state" role="status"></div>
+    </div>
     <datalist id="used-physical"></datalist>
     <datalist id="used-sed"></datalist>
   </section>
@@ -245,43 +250,85 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     };
     var physical = field('physical', 'Local Físico');
     var sed = field('sed', 'Local SED');
-    var button = el('button', { type: 'button', className: 'full', textContent: 'Salvar', disabled: true });
     var state = el('div', { className: 'state', textContent: ap.pending ? 'Salvo. Aguardando o GLPI.' : '' });
     var card = el('div', { className: 'card' }, [
       el('strong', { textContent: ap.name }),
       el('div', { className: 'sub', textContent: ap.model + ' · ' + ap.serial })
-    ].concat(physical.nodes, sed.nodes, [button, state]));
+    ].concat(physical.nodes, sed.nodes, [state]));
     var mark = function () { card.classList.toggle('done', !!(ap.physical && ap.sed)); };
-    var changed = function () { return physical.input.value.trim() !== ap.physical || sed.input.value.trim() !== ap.sed; };
     mark();
-    card.isDirty = changed;
     card.ap = ap;
-    [physical.input, sed.input].forEach(function (input) {
-      input.oninput = function () { button.disabled = !changed(); state.textContent = ''; state.className = 'state'; };
-    });
-    button.onclick = function () {
-      var sent = { physical: physical.input.value, sed: sed.input.value };
-      button.disabled = true;
-      state.className = 'state';
-      state.textContent = 'Salvando…';
-      call({ action: 'save', entity: current.id, id: ap.id, physical: sent.physical, sed: sent.sed, name: $('name').value }).then(function (answer) {
-        ap.physical = answer.physical;
-        ap.sed = answer.sed;
-        // Quem continuou digitando não perde o que escreveu.
-        if (physical.input.value === sent.physical) { physical.input.value = answer.physical; }
-        if (sed.input.value === sent.sed) { sed.input.value = answer.sed; }
-        state.className = 'state ok';
-        state.textContent = '✓ Salvo';
-        button.disabled = !changed();
-        mark();
-        suggestions();
-      }).catch(function (error) {
-        state.className = 'state bad';
-        state.textContent = error.message + ' Nada foi perdido, toque em Salvar de novo.';
-        button.disabled = false;
-      });
+    card.isDirty = function () { return physical.input.value.trim() !== ap.physical || sed.input.value.trim() !== ap.sed; };
+    card.typed = function () { return { id: ap.id, physical: physical.input.value, sed: sed.input.value }; };
+    card.saved = function (sent, answer) {
+      ap.physical = answer.physical;
+      ap.sed = answer.sed;
+      // Quem continuou digitando não perde o que escreveu.
+      if (physical.input.value === sent.physical) { physical.input.value = answer.physical; }
+      if (sed.input.value === sent.sed) { sed.input.value = answer.sed; }
+      state.className = 'state ok';
+      state.textContent = '✓ Salvo';
+      mark();
     };
+    [physical.input, sed.input].forEach(function (input) {
+      input.oninput = function () { state.textContent = ''; countChanges(); };
+    });
     return card;
+  }
+
+  var saving = false;
+  function changedCards() {
+    return Array.prototype.filter.call($('ap-list').children, function (card) { return card.isDirty(); });
+  }
+  function note(kind, text) {
+    $('save-state').className = 'state ' + kind;
+    $('save-state').textContent = text;
+  }
+  function countChanges() {
+    var n = changedCards().length;
+    $('save').disabled = saving || !n;
+    $('save').textContent = saving ? 'Salvando…' : n ? 'Salvar (' + n + ')' : 'Salvar';
+    if (n && !saving) { note('', ''); }
+  }
+
+  /** Manda tudo de uma vez; script ainda na versão antiga recebe um por vez. */
+  function sendItems(entity, items) {
+    var name = $('name').value;
+    return call({ action: 'saveall', entity: entity, items: items, name: name }).then(function (answer) {
+      return answer.items;
+    }).catch(function (error) {
+      if (error.message !== 'Ação desconhecida.') { throw error; }
+      var done = [];
+      return items.reduce(function (chain, item) {
+        return chain.then(function () {
+          return call({ action: 'save', entity: entity, id: item.id, physical: item.physical, sed: item.sed, name: name })
+            .then(function (answer) { done.push({ id: item.id, physical: answer.physical, sed: answer.sed }); });
+        });
+      }, Promise.resolve()).then(function () { return done; });
+    });
+  }
+
+  function saveAll() {
+    var cards = changedCards();
+    var sent = cards.map(function (card) { return card.typed(); });
+    saving = true;
+    countChanges();
+    note('', '');
+    sendItems(current.id, sent).then(function (answers) {
+      cards.forEach(function (card, i) {
+        answers.forEach(function (answer) {
+          if (answer.id === sent[i].id) { card.saved(sent[i], answer); }
+        });
+      });
+      saving = false;
+      countChanges();
+      suggestions();
+      note('ok', '✓ ' + cards.length + (cards.length === 1 ? ' access point salvo' : ' access points salvos'));
+    }).catch(function (error) {
+      saving = false;
+      countChanges();
+      note('bad', error.message + ' Nada foi perdido, toque em Salvar de novo.');
+    });
   }
 
   function drawAps() {
@@ -289,6 +336,8 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     list.textContent = '';
     current.aps.forEach(function (ap) { list.appendChild(apCard(ap)); });
     suggestions();
+    countChanges();
+    note('', '');
   }
 
   /** Só esconde: o que foi digitado continua no campo. */
@@ -303,6 +352,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
 
   $('find-school').oninput = drawSchools;
   $('find-ap').oninput = filterAps;
+  $('save').onclick = saveAll;
   $('missing').onchange = filterAps;
   $('back').onclick = function () {
     var dirty = Array.prototype.some.call($('ap-list').children, function (card) { return card.isDirty(); });
