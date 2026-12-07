@@ -40,8 +40,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
   <section id="schools" hidden>
     <header>
       <div class="row"><div><h1>Escolha a escola</h1></div><button class="ghost adm" type="button">ADM</button></div>
-      <input id="name" type="text" autocomplete="name" maxlength="60" placeholder="Seu nome (opcional)" aria-label="Seu nome" style="margin-top:10px">
-      <input id="find-school" type="search" placeholder="Nome ou CIE da escola" aria-label="Procurar escola" style="margin-top:8px">
+      <input id="find-school" type="search" placeholder="Nome ou CIE da escola" aria-label="Procurar escola" style="margin-top:10px">
     </header>
     <div id="school-list"></div>
   </section>
@@ -115,6 +114,14 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
   // Página própria: o código do script vem depois do # no link e não fica no repositório.
   var scriptKey = (location.hash || '').slice(1);
   if (/^[A-Za-z0-9_-]{40,}$/.test(scriptKey)) { keep('script', scriptKey); } else { scriptKey = kept('script'); }
+
+  // Vai no registro do GLPI. O navegador não informa o nome do aparelho, só o sistema e, no Android, o modelo.
+  var device = (/iPhone|iPad|Android|Windows|Macintosh|Linux/.exec(navigator.userAgent) || ['Aparelho'])[0];
+  if (navigator.userAgentData) {
+    navigator.userAgentData.getHighEntropyValues(['model']).then(function (info) {
+      if (info.model) { device += ' ' + info.model; }
+    }).catch(function () {});
+  }
 
   /** Sem cookies: assim várias contas Google no mesmo navegador não atrapalham. */
   function send(body) {
@@ -293,15 +300,14 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
 
   /** Manda tudo de uma vez; script ainda na versão antiga recebe um por vez. */
   function sendItems(entity, items) {
-    var name = $('name').value;
-    return call({ action: 'saveall', entity: entity, items: items, name: name }).then(function (answer) {
+    return call({ action: 'saveall', entity: entity, items: items, name: device }).then(function (answer) {
       return answer.items;
     }).catch(function (error) {
       if (error.message !== 'Ação desconhecida.') { throw error; }
       var done = [];
       return items.reduce(function (chain, item) {
         return chain.then(function () {
-          return call({ action: 'save', entity: entity, id: item.id, physical: item.physical, sed: item.sed, name: name })
+          return call({ action: 'save', entity: entity, id: item.id, physical: item.physical, sed: item.sed, name: device })
             .then(function (answer) { done.push({ id: item.id, physical: answer.physical, sed: answer.sed }); });
         });
       }, Promise.resolve()).then(function () { return done; });
@@ -358,7 +364,6 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     var dirty = Array.prototype.some.call($('ap-list').children, function (card) { return card.isDirty(); });
     if (!dirty || window.confirm('Há campos que não foram salvos. Voltar mesmo assim?')) { loadSchools(); }
   };
-  $('name').oninput = function () { keep('name', $('name').value); };
 
   function panel(open) {
     accessOpen = open;
@@ -413,7 +418,6 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     });
   };
 
-  $('name').value = kept('name');
   loadSchools();
 })();
 </script>
