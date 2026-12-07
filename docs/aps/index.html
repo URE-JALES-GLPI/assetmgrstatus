@@ -161,7 +161,12 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     var q = plain($('find-school').value.trim());
     var list = $('school-list');
     list.textContent = '';
-    schools.filter(function (s) { return plain(s.name + ' ' + s.cie).indexOf(q) >= 0; }).forEach(function (s) {
+    // Só mostra o que for procurado: fica mais leve no celular.
+    var found = q ? schools.filter(function (s) { return plain(s.name + ' ' + s.cie).indexOf(q) >= 0; }) : [];
+    if (!found.length) {
+      list.appendChild(el('p', { className: 'sub', textContent: q ? 'Nenhuma escola encontrada.' : 'Digite o nome ou o CIE para a escola aparecer.' }));
+    }
+    found.forEach(function (s) {
       var button = el('button', { type: 'button', className: 'school' }, [
         el('span', {}, [el('span', { textContent: s.name }), el('div', { className: 'sub', textContent: s.cie ? 'CIE ' + s.cie : '' })]),
         el('span', { className: 'count' + (s.filled === s.total ? ' all' : ''), textContent: s.filled + '/' + s.total })
