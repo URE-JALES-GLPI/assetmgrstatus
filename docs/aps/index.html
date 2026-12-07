@@ -109,6 +109,19 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     try { return localStorage.getItem('ie_' + key) || memory[key] || ''; } catch (e) { return memory[key] || ''; }
   }
 
+  /** Última lista e escolas vistas: aparecem na hora enquanto a versão atual é buscada. */
+  function remember(key, value) {
+    try { localStorage.setItem('ie_data_' + key, JSON.stringify(value)); } catch (e) {}
+  }
+  function recall(key) {
+    try { return JSON.parse(localStorage.getItem('ie_data_' + key)); } catch (e) { return null; }
+  }
+  function forget() {
+    try {
+      Object.keys(localStorage).forEach(function (key) { if (key.indexOf('ie_data_') === 0) { localStorage.removeItem(key); } });
+    } catch (e) {}
+  }
+
   var inScript = typeof google !== 'undefined' && !!(google.script && google.script.run);
 
   // Página própria: o código do script vem depois do # no link e não fica no repositório.
@@ -135,8 +148,10 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     // Às vezes o Google aceita o pedido e nunca responde: sem esperar à toa, manda outro e vale o primeiro que voltar.
     return new Promise(function (ok, no) {
       var stops = [], failed = 0;
-      var again = setInterval(attempt, 7000);
-      var limit = setTimeout(function () { end(no, offline); }, 45000);
+      // A troca de senha vai uma vez só: repetida, a segunda falharia pela senha antiga.
+      var once = body.next !== undefined;
+      var again = setInterval(function () { if (!once) { attempt(); } }, 3000);
+      var limit = setTimeout(function () { end(no, offline); }, once ? 20000 : 45000);
       function end(settle, value) {
         clearInterval(again);
         clearTimeout(limit);
@@ -144,7 +159,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
         settle(value);
       }
       function attempt() {
-        if (stops.length >= 5) { return; }
+        if (stops.length >= 6) { return; }
         var stop = new AbortController();
         stops.push(stop);
         fetch('https://script.google.com/macros/s/' + scriptKey + '/exec', {
@@ -165,7 +180,10 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
   function call(body) {
     return send(body).then(function (answer) {
       if (answer && answer.ok) { return answer; }
-      if (answer && answer.disabled) { show('disabled'); }
+      if (answer && answer.disabled) {
+        forget();
+        if ($('admin').hidden) { show('disabled'); }
+      }
       throw new Error(answer && answer.error || 'Algo deu errado.');
     });
   }
@@ -208,29 +226,106 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     });
   }
 
-  function openSchools(answer) {
-    schools = answer.schools;
-    current = null;
-    show('schools');
-    drawSchools();
-  }
+  // Cada troca de tela muda o número: resposta atrasada não mexe na tela errada.
+  var screen = 0;
+  var stale = ''; // '' = dados atuais; 'loading' ou 'failed' = escola mostrada do que estava guardado
 
   function loadSchools() {
-    busy(true);
-    return call({ action: 'schools' }).then(openSchools).catch(fail).then(function () { busy(false); });
+    var mine = ++screen;
+    var saved = recall('schools');
+    var apply = function (list) {
+      schools = list;
+      current = null;
+      drawSchools();
+    };
+    if (saved) {
+      show('schools');
+      apply(saved);
+    }
+    busy(!saved);
+    return call({ action: 'schools' }).then(function (answer) {
+      remember('schools', answer.schools);
+      if (mine !== screen) { return; }
+      if (!saved) { show('schools'); }
+      apply(answer.schools);
+    }).catch(function (error) {
+      if (mine === screen && !saved) { fail(error); }
+    }).then(function () { if (mine === screen) { busy(false); } });
+  }
+
+  function renderSchool(school) {
+    current = school;
+    $('school-name').textContent = school.name;
+    $('find-ap').value = '';
+    $('missing').checked = false;
+    show('school');
+    drawAps();
+    window.scrollTo(0, 0);
+  }
+
+  /** Troca o que estava guardado pelo atual, sem apagar o que a pessoa já digitou. */
+  function mergeSchool(school) {
+    var cards = {};
+    Array.prototype.forEach.call($('ap-list').children, function (card) { cards[card.ap.id] = card; });
+    var list = $('ap-list');
+    list.textContent = '';
+    school.aps = school.aps.map(function (ap) {
+      var card = cards[ap.id] || apCard(ap);
+      if (cards[ap.id]) { card.refresh(ap); }
+      list.appendChild(card);
+      return card.ap;
+    });
+    current = school;
+    $('school-name').textContent = school.name;
+    filterAps();
+    suggestions();
   }
 
   function openSchool(id) {
-    busy(true);
+    var mine = ++screen;
+    var saved = recall('school_' + id);
+    stale = saved ? 'loading' : '';
+    if (saved) { renderSchool(saved); }
+    busy(!saved);
     call({ action: 'school', entity: id }).then(function (answer) {
-      current = answer;
-      $('school-name').textContent = answer.name;
-      $('find-ap').value = '';
-      $('missing').checked = false;
-      show('school');
-      drawAps();
-      window.scrollTo(0, 0);
-    }).catch(fail).then(function () { busy(false); });
+      remember('school_' + id, answer);
+      if (mine !== screen) { return; }
+      stale = '';
+      if (saved) {
+        mergeSchool(answer);
+        note('', '');
+        countChanges();
+      } else {
+        renderSchool(answer);
+      }
+    }).catch(function (error) {
+      if (mine !== screen) { return; }
+      if (!saved) { fail(error); return; }
+      stale = 'failed';
+      countChanges();
+      note('bad', error.message + ' Mostrando o que estava guardado.');
+    }).then(function () { if (mine === screen) { busy(false); } });
+  }
+
+  /** Nova tentativa quando só há os dados guardados. */
+  function retrySchool() {
+    var mine = ++screen;
+    var id = current.id;
+    stale = 'loading';
+    note('', '');
+    countChanges();
+    call({ action: 'school', entity: id }).then(function (answer) {
+      remember('school_' + id, answer);
+      if (mine !== screen) { return; }
+      stale = '';
+      mergeSchool(answer);
+      countChanges();
+    }).catch(function (error) {
+      if (mine !== screen) { return; }
+      stale = 'failed';
+      countChanges();
+      note('bad', error.message);
+    });
   }
 
   function suggestions() {
@@ -267,6 +362,16 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     card.ap = ap;
     card.isDirty = function () { return physical.input.value.trim() !== ap.physical || sed.input.value.trim() !== ap.sed; };
     card.typed = function () { return { id: ap.id, physical: physical.input.value, sed: sed.input.value }; };
+    card.refresh = function (now) {
+      [['physical', physical.input], ['sed', sed.input]].forEach(function (pair) {
+        if (pair[1].value.trim() === ap[pair[0]]) { pair[1].value = now[pair[0]]; }
+        ap[pair[0]] = now[pair[0]];
+      });
+      ap.pending = now.pending;
+      state.className = 'state';
+      state.textContent = now.pending ? 'Salvo. Aguardando o GLPI.' : '';
+      mark();
+    };
     card.saved = function (sent, answer) {
       ap.physical = answer.physical;
       ap.sed = answer.sed;
@@ -293,9 +398,11 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
   }
   function countChanges() {
     var n = changedCards().length;
-    $('save').disabled = saving || !n;
-    $('save').textContent = saving ? 'Salvando…' : n ? 'Salvar (' + n + ')' : 'Salvar';
-    if (n && !saving) { note('', ''); }
+    // Só salva em cima de dados atuais, para não apagar o que outra pessoa preencheu.
+    $('save').disabled = saving || stale === 'loading' || (!stale && !n);
+    $('save').textContent = saving ? 'Salvando…' : stale === 'loading' ? 'Atualizando…'
+      : stale ? 'Tentar atualizar' : n ? 'Salvar (' + n + ')' : 'Salvar';
+    if (n && !saving && !stale) { note('', ''); }
   }
 
   /** Manda tudo de uma vez; script ainda na versão antiga recebe um por vez. */
@@ -315,25 +422,30 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
   }
 
   function saveAll() {
+    if (stale) { retrySchool(); return; }
+    var school = current;
+    var mine = screen;
     var cards = changedCards();
     var sent = cards.map(function (card) { return card.typed(); });
     saving = true;
     countChanges();
     note('', '');
-    sendItems(current.id, sent).then(function (answers) {
+    sendItems(school.id, sent).then(function (answers) {
       cards.forEach(function (card, i) {
         answers.forEach(function (answer) {
           if (answer.id === sent[i].id) { card.saved(sent[i], answer); }
         });
       });
+      remember('school_' + school.id, school);
       saving = false;
+      if (mine !== screen) { countChanges(); return; }
       countChanges();
       suggestions();
       note('ok', '✓ ' + cards.length + (cards.length === 1 ? ' access point salvo' : ' access points salvos'));
     }).catch(function (error) {
       saving = false;
       countChanges();
-      note('bad', error.message + ' Nada foi perdido, toque em Salvar de novo.');
+      if (mine === screen) { note('bad', error.message + ' Nada foi perdido, toque em Salvar de novo.'); }
     });
   }
 
@@ -378,12 +490,18 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     button.disabled = true;
     body.action = 'admin';
     body.password = body.password || password;
-    return call(body).then(function (answer) { panel(answer.enabled); return true; })
+    return call(body).then(function (answer) {
+      if (!answer.enabled) { forget(); }
+      panel(answer.enabled);
+      return true;
+    })
       .catch(function (error) { fail(error); return false; })
       .then(function (ok) { button.disabled = false; return ok; });
   }
   Array.prototype.forEach.call(document.querySelectorAll('.adm'), function (button) {
     button.onclick = function () {
+      screen++;
+      busy(false);
       password = '';
       $('admin-enter').reset();
       $('admin-change').reset();
