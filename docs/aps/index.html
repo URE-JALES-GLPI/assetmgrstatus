@@ -24,6 +24,9 @@ button.ghost{background:var(--card);border:1px solid var(--line);color:var(--tex
 .full{width:100%;margin-top:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
 .card.done{border-left:6px solid var(--ok)}
+.card.missing{border:2px solid var(--bad)}
+.reason{background:var(--badbg);color:var(--bad);border-radius:10px;font-size:14px;font-weight:700;padding:8px 10px;margin-top:10px}
+.card.missing input.need{border-color:var(--bad)}
 button.school{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;text-align:left;background:var(--card);color:var(--text);border:1px solid var(--line);margin-bottom:8px;padding:12px 14px}
 .count{flex:none;border-radius:999px;padding:3px 10px;font-size:14px;background:var(--warnbg);color:var(--warn)}
 .count.all{background:var(--okbg);color:var(--ok)}
@@ -89,6 +92,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
       <div class="state" id="save-state" role="status"></div>
     </div>
     <datalist id="used-physical"></datalist>
+    <datalist id="used-switch"></datalist>
     <datalist id="used-sed"></datalist>
   </section>
 
@@ -332,8 +336,11 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     });
   }
 
+  /** Tudo informado: os dois locais, o switch e a porta. */
+  function complete(ap) { return !!(ap.physical && ap.sed && ap.switch && ap.port); }
+
   function suggestions() {
-    ['physical', 'sed'].forEach(function (key) {
+    ['physical', 'sed', 'switch'].forEach(function (key) {
       var list = $('used-' + key);
       var seen = {};
       list.textContent = '';
@@ -344,32 +351,53 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
         }
       });
     });
-    var filled = current.aps.filter(function (ap) { return ap.physical && ap.sed; }).length;
+    var filled = current.aps.filter(complete).length;
     $('school-sub').textContent = filled + ' de ' + current.aps.length + ' preenchidos';
   }
 
   function apCard(ap) {
-    var field = function (key, label) {
+    ap.switch = ap.switch || '';
+    ap.port = ap.port || '';
+    var field = function (key, label, required) {
       var input = el('input', { type: 'text', maxLength: 100, value: ap[key], id: key + ap.id, autocomplete: 'off' });
-      input.setAttribute('list', 'used-' + key);
-      return { input: input, nodes: [el('label', { htmlFor: key + ap.id, textContent: label }), input] };
+      if (key !== 'port') { input.setAttribute('list', 'used-' + key); }
+      return { input: input, nodes: [el('label', { htmlFor: key + ap.id, textContent: label + (required ? ' *' : '') }), input] };
     };
     var physical = field('physical', 'Local Físico');
     var sed = field('sed', 'Local SED');
+    var sw = field('switch', 'Switch', true);
+    var port = field('port', 'Porta do switch', true);
+    var inputs = { physical: physical.input, sed: sed.input, switch: sw.input, port: port.input };
+    var keys = ['physical', 'sed', 'switch', 'port'];
+    var reason = el('div', { className: 'reason' });
     var state = el('div', { className: 'state', textContent: ap.pending ? 'Salvo. Aguardando o GLPI.' : '' });
     var card = el('div', { className: 'card' }, [
       el('strong', { textContent: ap.name }),
       el('div', { className: 'sub', textContent: ap.model + ' · ' + ap.serial })
-    ].concat(physical.nodes, sed.nodes, [state]));
-    var mark = function () { card.classList.toggle('done', !!(ap.physical && ap.sed)); };
+    ].concat(physical.nodes, sed.nodes, sw.nodes, port.nodes, [reason, state]));
+    var value = function (key) { return inputs[key].value.trim(); };
+    /** Borda vermelha e o motivo enquanto faltar o switch ou a porta (conta o que está digitado). */
+    var check = function () {
+      var lacks = [];
+      if (!value('switch')) { lacks.push('o Switch'); }
+      if (!value('port')) { lacks.push('a Porta'); }
+      card.classList.toggle('missing', lacks.length > 0);
+      reason.hidden = !lacks.length;
+      reason.textContent = lacks.length ? 'Falta informar ' + lacks.join(' e ') + '. Ainda não está cadastrado; é obrigatório preencher.' : '';
+      sw.input.classList.toggle('need', !value('switch'));
+      port.input.classList.toggle('need', !value('port'));
+    };
+    var mark = function () { card.classList.toggle('done', complete(ap)); check(); };
     mark();
     card.ap = ap;
-    card.isDirty = function () { return physical.input.value.trim() !== ap.physical || sed.input.value.trim() !== ap.sed; };
-    card.typed = function () { return { id: ap.id, physical: physical.input.value, sed: sed.input.value }; };
+    card.isDirty = function () { return keys.some(function (key) { return value(key) !== ap[key]; }); };
+    card.typed = function () { return { id: ap.id, physical: value('physical'), sed: value('sed'), switch: value('switch'), port: value('port') }; };
+    card.lacking = function () { return !value('switch') || !value('port'); };
     card.refresh = function (now) {
-      [['physical', physical.input], ['sed', sed.input]].forEach(function (pair) {
-        if (pair[1].value.trim() === ap[pair[0]]) { pair[1].value = now[pair[0]]; }
-        ap[pair[0]] = now[pair[0]];
+      keys.forEach(function (key) {
+        var next = now[key] || '';
+        if (value(key) === ap[key]) { inputs[key].value = next; }
+        ap[key] = next;
       });
       ap.pending = now.pending;
       state.className = 'state';
@@ -377,17 +405,17 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
       mark();
     };
     card.saved = function (sent, answer) {
-      ap.physical = answer.physical;
-      ap.sed = answer.sed;
-      // Quem continuou digitando não perde o que escreveu.
-      if (physical.input.value === sent.physical) { physical.input.value = answer.physical; }
-      if (sed.input.value === sent.sed) { sed.input.value = answer.sed; }
+      keys.forEach(function (key) {
+        ap[key] = answer[key] === undefined ? sent[key] : answer[key];
+        // Quem continuou digitando não perde o que escreveu.
+        if (inputs[key].value.trim() === sent[key]) { inputs[key].value = ap[key]; }
+      });
       state.className = 'state ok';
       state.textContent = '✓ Salvo';
       mark();
     };
-    [physical.input, sed.input].forEach(function (input) {
-      input.oninput = function () { state.textContent = ''; countChanges(); };
+    keys.forEach(function (key) {
+      inputs[key].oninput = function () { state.textContent = ''; check(); countChanges(); };
     });
     return card;
   }
@@ -418,8 +446,8 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
       var done = [];
       return items.reduce(function (chain, item) {
         return chain.then(function () {
-          return call({ action: 'save', entity: entity, id: item.id, physical: item.physical, sed: item.sed, name: device })
-            .then(function (answer) { done.push({ id: item.id, physical: answer.physical, sed: answer.sed }); });
+          return call({ action: 'save', entity: entity, id: item.id, physical: item.physical, sed: item.sed, switch: item.switch, port: item.port, name: device })
+            .then(function (answer) { done.push({ id: item.id, physical: answer.physical, sed: answer.sed, switch: answer.switch, port: answer.port }); });
         });
       }, Promise.resolve()).then(function () { return done; });
     });
@@ -430,6 +458,12 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     var school = current;
     var mine = screen;
     var cards = changedCards();
+    var lacking = cards.filter(function (card) { return card.lacking(); });
+    if (lacking.length) {
+      lacking[0].scrollIntoView({ block: 'center' });
+      note('bad', 'Informe o Switch e a Porta de ' + (lacking.length === 1 ? 'um access point' : lacking.length + ' access points') + ' (borda vermelha) para salvar.');
+      return;
+    }
     var sent = cards.map(function (card) { return card.typed(); });
     saving = true;
     countChanges();
@@ -467,7 +501,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     var q = plain($('find-ap').value.trim());
     Array.prototype.forEach.call($('ap-list').children, function (card) {
       var ap = card.ap;
-      var done = ap.physical && ap.sed && !card.isDirty();
+      var done = complete(ap) && !card.isDirty();
       card.hidden = plain(ap.name + ' ' + ap.serial).indexOf(q) < 0 || ($('missing').checked && done);
     });
   }
