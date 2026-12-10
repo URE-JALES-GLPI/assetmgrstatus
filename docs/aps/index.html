@@ -223,13 +223,13 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     var list = $('school-list');
     list.textContent = '';
     // Só mostra o que for procurado: fica mais leve no celular.
-    var found = q ? schools.filter(function (s) { return plain(s.name + ' ' + s.cie).indexOf(q) >= 0; }) : [];
+    var found = q ? schools.filter(function (s) { return plain(s.name + ' ' + cie6(s.cie)).indexOf(q) >= 0; }) : [];
     if (!found.length) {
       list.appendChild(el('p', { className: 'sub', textContent: q ? 'Nenhuma escola encontrada.' : 'Digite o nome ou o CIE para a escola aparecer.' }));
     }
     found.forEach(function (s) {
       var button = el('button', { type: 'button', className: 'school' }, [
-        el('span', {}, [el('span', { textContent: s.name }), el('div', { className: 'sub', textContent: s.cie ? 'CIE ' + s.cie : '' })]),
+        el('span', {}, [el('span', { textContent: s.name }), el('div', { className: 'sub', textContent: s.cie ? 'CIE ' + cie6(s.cie) : '' })]),
         el('span', { className: 'count' + (s.filled === s.total ? ' all' : ''), textContent: s.filled + '/' + s.total })
       ]);
       button.onclick = function () { openSchool(s.id); };
@@ -240,6 +240,12 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
   // Cada troca de tela muda o número: resposta atrasada não mexe na tela errada.
   var screen = 0;
   var stale = ''; // '' = dados atuais; 'loading' ou 'failed' = escola mostrada do que estava guardado
+
+  /** CIE tem sempre 6 dígitos: o zero da frente aparece e vale na busca. */
+  function cie6(value) {
+    value = String(value || '').trim();
+    return /^\d{1,6}$/.test(value) ? ('000000' + value).slice(-6) : value;
+  }
 
   function loadSchools() {
     var mine = ++screen;
