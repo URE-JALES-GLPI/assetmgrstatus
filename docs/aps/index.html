@@ -24,7 +24,10 @@ button.ghost{background:var(--card);border:1px solid var(--line);color:var(--tex
 .full{width:100%;margin-top:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
 .card.done{border-left:6px solid var(--ok)}
+.card.down{border:2px solid var(--warn);background:var(--warnbg)}
 .card.missing{border:2px solid var(--bad);background:var(--redbg)}
+.downtag{display:inline-block;background:var(--warn);color:var(--card);border-radius:8px;font-size:13px;font-weight:700;padding:3px 9px;margin:8px 0 0}
+.downhelp{color:var(--warn);font-size:13px;font-weight:700;margin-top:4px}
 .netsum{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:14px;color:var(--muted)}
 .netsum button{background:none;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:6px 14px;font-weight:700;cursor:pointer}
 .netsum[hidden],.net[hidden]{display:none}
@@ -367,6 +370,8 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
   function apCard(ap) {
     ap.switch = ap.switch || '';
     ap.port = ap.port || '';
+    ap.reason = ap.reason || '';
+    ap.status = ap.status || '';
     var field = function (key, label, required) {
       var input = el('input', { type: 'text', maxLength: 100, value: ap[key], id: key + ap.id, autocomplete: 'off' });
       if (key !== 'port') { input.setAttribute('list', 'used-' + key); }
@@ -376,8 +381,15 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     var sed = field('sed', 'Local SED');
     var sw = field('switch', 'Switch', true);
     var port = field('port', 'Porta do switch', true);
-    var inputs = { physical: physical.input, sed: sed.input, switch: sw.input, port: port.input };
-    var keys = ['physical', 'sed', 'switch', 'port'];
+    // AP que não está online: aparece o campo Motivo (opcional) e o cartão fica sinalizado em amarelo.
+    var why = field('reason', 'Motivo (opcional)');
+    why.input.placeholder = 'Ex.: sem energia, equipamento furtado, cabo rompido';
+    var inputs = { physical: physical.input, sed: sed.input, switch: sw.input, port: port.input, reason: why.input };
+    var keys = ['physical', 'sed', 'switch', 'port', 'reason'];
+    var statusNames = { offline: 'Offline', dormant: 'Inativo há dias', alerting: 'Com alerta' };
+    var tag = el('div', { className: 'downtag' });
+    var tagHelp = el('div', { className: 'downhelp' });
+    var down = el('div', {}, [tag, tagHelp].concat(why.nodes));
     var reason = el('div', { className: 'reason' });
     // Switch e porta já preenchidos ficam recolhidos; faltando, abrem e o cartão inteiro fica vermelho.
     var net = el('div', { className: 'net' }, sw.nodes.concat(port.nodes));
@@ -389,7 +401,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     var card = el('div', { className: 'card' }, [
       el('strong', { textContent: ap.name }),
       el('div', { className: 'sub', textContent: ap.model + ' · ' + ap.serial })
-    ].concat(physical.nodes, sed.nodes, [summary, net, reason, state]));
+    ].concat(physical.nodes, sed.nodes, [down, summary, net, reason, state]));
     var value = function (key) { return inputs[key].value.trim(); };
     /** Borda vermelha e o motivo enquanto faltar o switch ou a porta (conta o que está digitado). */
     var check = function () {
@@ -406,13 +418,17 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
       net.hidden = !expanded;
       summary.hidden = expanded;
       sumText.textContent = 'Switch ' + value('switch') + ' · Porta ' + value('port');
+      down.hidden = !ap.status;
+      card.classList.toggle('down', !!ap.status);
+      tag.textContent = '⚠ ' + (statusNames[ap.status] || ap.status) + ' no Meraki';
+      tagHelp.textContent = value('reason') ? '' : 'Se souber, informe o motivo (não é obrigatório).';
     };
     change.onclick = function () { expanded = true; check(); sw.input.focus(); };
     var mark = function () { card.classList.toggle('done', complete(ap)); check(); };
     mark();
     card.ap = ap;
     card.isDirty = function () { return keys.some(function (key) { return value(key) !== ap[key]; }); };
-    card.typed = function () { return { id: ap.id, physical: value('physical'), sed: value('sed'), switch: value('switch'), port: value('port') }; };
+    card.typed = function () { return { id: ap.id, physical: value('physical'), sed: value('sed'), switch: value('switch'), port: value('port'), reason: value('reason') }; };
     card.lacking = function () { return !value('switch') || !value('port'); };
     card.refresh = function (now) {
       keys.forEach(function (key) {
@@ -421,6 +437,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
         ap[key] = next;
       });
       ap.pending = now.pending;
+      ap.status = now.status || '';
       expanded = card.isDirty() && expanded;
       state.className = 'state';
       state.textContent = now.pending ? 'Salvo. Aguardando o GLPI.' : '';
@@ -469,8 +486,8 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
       var done = [];
       return items.reduce(function (chain, item) {
         return chain.then(function () {
-          return call({ action: 'save', entity: entity, id: item.id, physical: item.physical, sed: item.sed, switch: item.switch, port: item.port, name: device })
-            .then(function (answer) { done.push({ id: item.id, physical: answer.physical, sed: answer.sed, switch: answer.switch, port: answer.port }); });
+          return call({ action: 'save', entity: entity, id: item.id, physical: item.physical, sed: item.sed, switch: item.switch, port: item.port, reason: item.reason, name: device })
+            .then(function (answer) { done.push({ id: item.id, physical: answer.physical, sed: answer.sed, switch: answer.switch, port: answer.port, reason: answer.reason }); });
         });
       }, Promise.resolve()).then(function () { return done; });
     });
