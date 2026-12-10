@@ -24,7 +24,10 @@ button.ghost{background:var(--card);border:1px solid var(--line);color:var(--tex
 .full{width:100%;margin-top:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
 .card.done{border-left:6px solid var(--ok)}
-.card.missing{border:2px solid var(--bad)}
+.card.missing{border:2px solid var(--bad);background:var(--badbg)}
+.netsum{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:14px;color:var(--muted)}
+.netsum button{background:none;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:6px 14px;font-weight:700;cursor:pointer}
+.netsum[hidden],.net[hidden]{display:none}
 .reason{background:var(--badbg);color:var(--bad);border-radius:10px;font-size:14px;font-weight:700;padding:8px 10px;margin-top:10px}
 .card.missing input.need{border-color:var(--bad)}
 button.school{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;text-align:left;background:var(--card);color:var(--text);border:1px solid var(--line);margin-bottom:8px;padding:12px 14px}
@@ -370,11 +373,17 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
     var inputs = { physical: physical.input, sed: sed.input, switch: sw.input, port: port.input };
     var keys = ['physical', 'sed', 'switch', 'port'];
     var reason = el('div', { className: 'reason' });
+    // Switch e porta já preenchidos ficam recolhidos; faltando, abrem e o cartão inteiro fica vermelho.
+    var net = el('div', { className: 'net' }, sw.nodes.concat(port.nodes));
+    var sumText = el('span');
+    var change = el('button', { type: 'button', textContent: 'Alterar' });
+    var summary = el('div', { className: 'netsum' }, [sumText, change]);
+    var expanded = false;
     var state = el('div', { className: 'state', textContent: ap.pending ? 'Salvo. Aguardando o GLPI.' : '' });
     var card = el('div', { className: 'card' }, [
       el('strong', { textContent: ap.name }),
       el('div', { className: 'sub', textContent: ap.model + ' · ' + ap.serial })
-    ].concat(physical.nodes, sed.nodes, sw.nodes, port.nodes, [reason, state]));
+    ].concat(physical.nodes, sed.nodes, [summary, net, reason, state]));
     var value = function (key) { return inputs[key].value.trim(); };
     /** Borda vermelha e o motivo enquanto faltar o switch ou a porta (conta o que está digitado). */
     var check = function () {
@@ -386,7 +395,13 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
       reason.textContent = lacks.length ? 'Falta informar ' + lacks.join(' e ') + '. Ainda não está cadastrado; é obrigatório preencher.' : '';
       sw.input.classList.toggle('need', !value('switch'));
       port.input.classList.toggle('need', !value('port'));
+      // Quem começou a preencher não vê os campos sumirem no meio da digitação.
+      if (lacks.length) { expanded = true; }
+      net.hidden = !expanded;
+      summary.hidden = expanded;
+      sumText.textContent = 'Switch ' + value('switch') + ' · Porta ' + value('port');
     };
+    change.onclick = function () { expanded = true; check(); sw.input.focus(); };
     var mark = function () { card.classList.toggle('done', complete(ap)); check(); };
     mark();
     card.ap = ap;
@@ -400,6 +415,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
         ap[key] = next;
       });
       ap.pending = now.pending;
+      expanded = card.isDirty() && expanded;
       state.className = 'state';
       state.textContent = now.pending ? 'Salvo. Aguardando o GLPI.' : '';
       mark();
@@ -412,6 +428,7 @@ button.school{display:flex;width:100%;justify-content:space-between;align-items:
       });
       state.className = 'state ok';
       state.textContent = '✓ Salvo';
+      expanded = false;
       mark();
     };
     keys.forEach(function (key) {
