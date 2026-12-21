@@ -50,3 +50,23 @@ function assetmgrstatus_aviso_log(string $aviso, array $destinos, string $resumo
         \GlpiPlugin\Notificagl\Central::registrar('assetmgrstatus', $aviso, 'email', implode(', ', $destinos), $resumo, $status, $detalhe);
     }
 }
+
+/** Relatórios de transferência que ainda não saíram (a tarefa automática tenta por 7 dias). */
+function assetmgrstatus_notificagl_fila(): array
+{
+    global $DB;
+    $itens = [];
+    foreach ($DB->request(['FROM' => \GlpiPlugin\Assetmgrstatus\RemoteMove::MOVES,
+        'WHERE' => ['kind' => 'ure', 'state' => ['applied', 'done'], 'report_sent_at' => null, 'tralla_cards_id' => ['>', 0],
+            'date_decision' => ['>', date('Y-m-d H:i:s', time() - 7 * 86400)]], 'ORDER' => 'id']) as $m) {
+        $itens[] = ['aviso' => 'relatorio', 'canal' => 'email', 'id' => (string) $m['id'], 'destino' => 'escola #' . (int) $m['entities_id'],
+            'resumo' => 'Relatório da transferência #' . $m['id'] . ((string) ($m['report_error'] ?? '') !== '' ? ' — ' . $m['report_error'] : ''),
+            'desde' => (string) $m['date_decision']];
+    }
+    return $itens;
+}
+
+function assetmgrstatus_notificagl_enviar_agora(string $id): bool
+{
+    return \GlpiPlugin\Assetmgrstatus\RemoteMove::sendReport((int) $id, true);
+}

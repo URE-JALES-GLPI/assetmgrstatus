@@ -36,6 +36,8 @@ function plugin_init_assetmgrstatus(): void
 
     // Avisos que aparecem na Central de Avisos (plugin notificagl), se ela estiver instalada.
     $PLUGIN_HOOKS['notificagl_avisos']['assetmgrstatus'] = 'assetmgrstatus_notificagl_avisos';
+    $PLUGIN_HOOKS['notificagl_fila']['assetmgrstatus'] = 'assetmgrstatus_notificagl_fila';
+    $PLUGIN_HOOKS['notificagl_enviar_agora']['assetmgrstatus'] = 'assetmgrstatus_notificagl_enviar_agora';
 
     // Endpoint do Assignat-ure: autenticado só pelo token, sem sessão.
     if (class_exists(\Glpi\Http\Firewall::class)) {
