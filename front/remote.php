@@ -86,7 +86,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $state = $action === 'undo' ? RemoteStatus::undo((int) ($_POST['id'] ?? 0)) : RemoteMove::undo((int) ($_POST['id'] ?? 0));
             $flash($state === 'pending' ? 'Recusa desfeita: a transferência voltou a esperar aprovação.' : 'Mudança desfeita.');
         } elseif ($action === 'report') {
-            $ok   = RemoteMove::sendReport((int) ($_POST['id'] ?? 0));
+            $ok   = RemoteMove::sendReport((int) ($_POST['id'] ?? 0), true);
             $move = RemoteMove::get((int) ($_POST['id'] ?? 0));
             $flash($ok ? 'Relatório enviado para ' . $move['report_to'] . '.' : 'Não enviado: ' . ($move['report_error'] ?? ''), $ok ? INFO : ERROR);
         } elseif ($action === 'report_config') {

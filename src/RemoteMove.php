@@ -445,6 +445,12 @@ class RemoteMove
         if ($ready === []) {
             return;
         }
+        // Central de Avisos: desligado, pausado ou fora do horário, espera (a tarefa tenta de novo depois).
+        $espera = assetmgrstatus_aviso_situacao('pronto');
+        if ($espera !== '') {
+            assetmgrstatus_aviso_log('pronto', ['escola #' . (int) $move['entities_id']], 'Transferência #' . $move['id'] . ': ' . count($ready) . ' máquina(s) pronta(s)', 'bloqueado', $espera);
+            return;
+        }
         $ids = array_map(static fn (array $i): int => (int) $i['id'], $ready);
         $now = date('Y-m-d H:i:s');
         try {
@@ -458,9 +464,13 @@ class RemoteMove
                 self::mailReady($to, $move, $ready);
             }
             $DB->update(self::ITEMS, ['ready_at' => $now, 'ready_tried_at' => $now], ['id' => $ids]);
+            assetmgrstatus_aviso_log('pronto', $to, 'Transferência #' . $move['id'] . ': ' . count($ready) . ' máquina(s) pronta(s) para retirar', 'enviado');
             RemoteStatus::log('sync', 'Transferência #' . $move['id'] . ': escola avisada que ' . count($ready) . ' máquina(s) estão prontas para retirar (' . implode(', ', $to) . ')');
         } catch (Throwable $e) {
             $first = empty($ready[0]['ready_tried_at']);
+            if ($first) {
+                assetmgrstatus_aviso_log('pronto', ['escola #' . (int) $move['entities_id']], 'Transferência #' . $move['id'], 'falhou', mb_substr($e->getMessage(), 0, 200));
+            }
             $DB->update(self::ITEMS, ['ready_tried_at' => $now], ['id' => $ids]);
             if ($first) {
                 RemoteStatus::log('error', 'Transferência #' . $move['id'] . ': aviso de retirada não enviado, ' . $e->getMessage());
@@ -534,10 +544,19 @@ class RemoteMove
         return array_values(array_unique(array_filter($emails, static fn (string $e): bool => filter_var($e, FILTER_VALIDATE_EMAIL) !== false)));
     }
 
-    public static function sendReport(int $id): bool
+    /** $manual: botão "Enviar relatório" — passa pela pausa e pelo horário da Central de Avisos, mas não por "desligado". */
+    public static function sendReport(int $id, bool $manual = false): bool
     {
         global $DB;
         $now = date('Y-m-d H:i:s');
+        $espera = assetmgrstatus_aviso_situacao('relatorio', $manual);
+        if ($espera !== '') {
+            assetmgrstatus_aviso_log('relatorio', [], 'Transferência #' . $id, 'bloqueado', $espera);
+            if ($manual) {
+                $DB->update(self::MOVES, ['report_error' => mb_substr($espera, 0, 500)], ['id' => $id]);
+            }
+            return false;   // sem marcar a tentativa: a tarefa automática manda quando puder
+        }
         try {
             $data = self::data($id);
             $to   = $data === null ? [] : self::recipients((int) $data['move']['entities_id']);
@@ -550,8 +569,10 @@ class RemoteMove
                 self::mail($to, $data);
             }
             $DB->update(self::MOVES, ['report_sent_at' => $now, 'report_tried_at' => $now, 'report_to' => mb_substr(implode(', ', $to), 0, 1000), 'report_error' => ''], ['id' => $id]);
+            assetmgrstatus_aviso_log('relatorio', $to, 'Relatório da transferência #' . $id, 'enviado');
             return true;
         } catch (Throwable $e) {
+            assetmgrstatus_aviso_log('relatorio', [], 'Relatório da transferência #' . $id, 'falhou', mb_substr($e->getMessage(), 0, 200));
             $DB->update(self::MOVES, ['report_tried_at' => $now, 'report_error' => mb_substr($e->getMessage(), 0, 500)], ['id' => $id]);
             return false;
         }

@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/src/compat.php';
+require_once __DIR__ . '/src/notificagl.php';
 
 define('PLUGIN_ASSETMGRSTATUS_VERSION', '2.9.0');
 define('PLUGIN_ASSETMGRSTATUS_MIN_GLPI', '10.0.0');
@@ -32,6 +33,9 @@ function plugin_assetmgrstatus_check_config(bool $verbose = false): bool { retur
 function plugin_init_assetmgrstatus(): void
 {
     global $PLUGIN_HOOKS;
+
+    // Avisos que aparecem na Central de Avisos (plugin notificagl), se ela estiver instalada.
+    $PLUGIN_HOOKS['notificagl_avisos']['assetmgrstatus'] = 'assetmgrstatus_notificagl_avisos';
 
     // Endpoint do Assignat-ure: autenticado só pelo token, sem sessão.
     if (class_exists(\Glpi\Http\Firewall::class)) {
