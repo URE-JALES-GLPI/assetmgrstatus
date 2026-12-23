@@ -56,27 +56,9 @@ class Stats
         $result['total'] = count($asset_ids);
 
         // Alerta 60 dias
+        $days_by_asset = self::daysSinceMaintenance($asset_ids);
         foreach ($asset_ids as $aid) {
-            // Pega itemtype
-            $def_iter = $DB->request([
-                'SELECT' => ['assets_assetdefinitions_id'],
-                'FROM'   => 'glpi_assets_assets',
-                'WHERE'  => ['id' => $aid],
-                'LIMIT'  => 1,
-            ]);
-            if ($def_iter->count() === 0) continue;
-            $def_id = $def_iter->current()['assets_assetdefinitions_id'];
-
-            $sn_iter = $DB->request([
-                'SELECT' => ['system_name'],
-                'FROM'   => 'glpi_assets_assetdefinitions',
-                'WHERE'  => ['id' => $def_id],
-                'LIMIT'  => 1,
-            ]);
-            if ($sn_iter->count() === 0) continue;
-            $itemtype = 'Glpi\\CustomAsset\\' . $sn_iter->current()['system_name'] . 'Asset';
-
-            $days = MaintenanceRecord::getDaysSinceLastMaintenance($itemtype, $aid);
+            $days = $days_by_asset[(int)$aid] ?? null;
             if ($days === null || $days > 60) $result['alert_60']++;
         }
 
@@ -191,44 +173,34 @@ class Stats
         $asset_ids = self::getEntityAssetIds($entity_id);
         if (empty($asset_ids)) return [];
 
+        // Uma consulta para cada tabela, em vez de várias por ativo (eram milhares e a página levava 25 s)
+        $assets = [];
+        foreach ($DB->request([
+            'SELECT' => ['id', 'name', 'assets_assetdefinitions_id', 'entities_id'],
+            'FROM'   => 'glpi_assets_assets',
+            'WHERE'  => ['id' => $asset_ids, 'is_deleted' => 0],
+        ]) as $row) {
+            $assets[(int)$row['id']] = $row;
+        }
+        $type_names    = self::namesById('glpi_assets_assetdefinitions', 'system_name');
+        $entity_names  = self::namesById('glpi_entities', 'completename');
+        $days_by_asset = self::daysSinceMaintenance($asset_ids);
+
         $result = [];
 
         foreach ($asset_ids as $aid) {
-            $a_iter = $DB->request([
-                'SELECT' => ['id', 'name', 'assets_assetdefinitions_id', 'entities_id'],
-                'FROM'   => 'glpi_assets_assets',
-                'WHERE'  => ['id' => $aid, 'is_deleted' => 0],
-                'LIMIT'  => 1,
-            ]);
-            if ($a_iter->count() === 0) continue;
-            $asset = $a_iter->current();
+            $asset = $assets[(int)$aid] ?? null;
+            $sn    = $asset !== null ? ($type_names[(int)$asset['assets_assetdefinitions_id']] ?? null) : null;
+            if ($sn === null) continue;
 
-            $sn_iter = $DB->request([
-                'SELECT' => ['system_name'],
-                'FROM'   => 'glpi_assets_assetdefinitions',
-                'WHERE'  => ['id' => $asset['assets_assetdefinitions_id']],
-                'LIMIT'  => 1,
-            ]);
-            if ($sn_iter->count() === 0) continue;
-            $sn       = $sn_iter->current()['system_name'];
-            $itemtype = 'Glpi\\CustomAsset\\' . $sn . 'Asset';
-
-            $days = MaintenanceRecord::getDaysSinceLastMaintenance($itemtype, $aid);
+            $days = $days_by_asset[(int)$aid] ?? null;
             if ($days !== null && $days <= 60) continue;
-
-            $en_iter = $DB->request([
-                'SELECT' => ['completename'],
-                'FROM'   => 'glpi_entities',
-                'WHERE'  => ['id' => $asset['entities_id']],
-                'LIMIT'  => 1,
-            ]);
-            $entity_name = $en_iter->count() > 0 ? $en_iter->current()['completename'] : '';
 
             $result[] = [
                 'id'          => $aid,
                 'name'        => $asset['name'],
                 'asset_type'  => $sn,
-                'entity_name' => $entity_name,
+                'entity_name' => $entity_names[(int)$asset['entities_id']] ?? '',
                 'days'        => $days,
             ];
         }
@@ -470,6 +442,42 @@ class Stats
 
         usort($result, fn($a, $b) => $b['avg_days'] <=> $a['avg_days']);
         return $result;
+    }
+
+    /**
+     * Dias desde a última manutenção de vários ativos, numa consulta só.
+     * Quem nunca teve manutenção não aparece no resultado.
+     * @return array<int, int> id do ativo => dias
+     */
+    private static function daysSinceMaintenance(array $asset_ids): array
+    {
+        global $DB;
+
+        $days = [];
+        $now  = new \DateTime();
+        foreach ($DB->request([
+            'SELECT' => ['items_id', 'date_creation'],
+            'FROM'   => 'glpi_plugin_assetmgrstatus_histories',
+            'WHERE'  => ['items_id' => $asset_ids, 'record_type' => [MaintenanceRecord::RECORD_MANUTENCAO, MaintenanceRecord::RECORD_TRALLA_LINK]],
+            'ORDER'  => ['date_creation DESC'],
+        ]) as $row) {
+            $days[(int)$row['items_id']] ??= (int)$now->diff(new \DateTime($row['date_creation']))->days;
+        }
+
+        return $days;
+    }
+
+    /** @return array<int, string> id => nome */
+    private static function namesById(string $table, string $field): array
+    {
+        global $DB;
+
+        $names = [];
+        foreach ($DB->request(['SELECT' => ['id', $field], 'FROM' => $table]) as $row) {
+            $names[(int)$row['id']] = (string)$row[$field];
+        }
+
+        return $names;
     }
 
     private static function getEntityAssetIds(int|array $entity_id): array
